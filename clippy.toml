@@ -1,0 +1,3 @@
+# Function length limit, in lines of code (AGENTS.md rule 6).
+# The file length limit is checked by the `file-size` CI job.
+too-many-lines-threshold = 100

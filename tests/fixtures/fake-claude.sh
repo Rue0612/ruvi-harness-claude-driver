@@ -1,0 +1,59 @@
+#!/bin/sh
+# Stand-in for the Claude Code CLI in tests. It speaks just enough
+# stream-json to drive one scenario, picked by a `SCENARIO:<name>` marker in
+# the prompt. It records its arguments in $FAKE_CLAUDE_LOG when that is set.
+if [ -n "$FAKE_CLAUDE_LOG" ]; then
+  printf '%s\n' "$*" >> "$FAKE_CLAUDE_LOG"
+fi
+session=""
+prev=""
+for arg in "$@"; do
+  case "$prev" in --session-id|--resume) session="$arg" ;; esac
+  prev="$arg"
+done
+init() {
+  printf '{"type":"system","subtype":"init","session_id":"%s","tools":[%s],"permissionMode":"default"}\n' "$session" "$1"
+}
+result() {
+  printf '{"type":"result","subtype":"success","is_error":%s,"result":"%s","terminal_reason":"%s","total_cost_usd":0.5,"usage":{"input_tokens":3,"output_tokens":4}%s}\n' "$1" "$2" "$3" "$4"
+}
+IFS= read -r first || exit 0
+case "$first" in
+  *'"subtype":"initialize"'*)
+    printf '{"type":"control_response","response":{"subtype":"success","request_id":"ruvi-probe","response":{"claude_code_version":"9.9.9","models":[{"value":"sonnet","displayName":"Sonnet"}]}}}\n'
+    cat > /dev/null
+    exit 0 ;;
+  *SCENARIO:text*)
+    init '"Read","Bash"'
+    printf '{"type":"assistant","message":{"content":[{"type":"text","text":"hello"},{"type":"tool_use","name":"Read","input":{"file_path":"src/main.rs"}}]}}\n'
+    result false done completed "" ;;
+  *SCENARIO:permission*)
+    init '"Bash"'
+    printf '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"cargo test"},"tool_use_id":"tu-1"}}\n'
+    IFS= read -r answer
+    case "$answer" in
+      *'"behavior":"allow"'*) text=allowed ;;
+      *) text=denied ;;
+    esac
+    printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$text"
+    result false "$text" completed "" ;;
+  *SCENARIO:plan-escape*)
+    init '"Read","Bash"'
+    sleep 30 ;;
+  *SCENARIO:cancel*)
+    init '"Read"'
+    IFS= read -r interrupt
+    case "$interrupt" in
+      *'"subtype":"interrupt"'*) result false "" aborted_streaming "" ;;
+    esac ;;
+  *SCENARIO:quota*)
+    init '"Read"'
+    printf '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour"},"uuid":"u","session_id":"%s"}\n' "$session"
+    result true "limit reached" api_error ',"api_error_status":429' ;;
+  *SCENARIO:not-logged-in*)
+    init '"Read"'
+    result true "Not logged in" api_error "" ;;
+  *SCENARIO:crash*)
+    exit 3 ;;
+esac
+cat > /dev/null

@@ -1,0 +1,36 @@
+# cargo-deny 0.22.3 configuration for ruvi-harness-claude-driver (same policy as Ruvi).
+
+[graph]
+all-features = true
+no-default-features = false
+
+[advisories]
+# No blanket ignores: every advisory is fixed, never silenced.
+ignore = []
+# Unmaintained and yanked crates fail the build, including transitive ones.
+unmaintained = "all"
+yanked = "deny"
+
+[licenses]
+confidence-threshold = 0.8
+# Rue's rule (2026-12-11): MIT or Apache-2.0 always. No copyleft (MPL, LGPL,
+# GPL) and no `exceptions` entries. Unicode-3.0 covers the Unicode data
+# tables inside unicode-ident (a build dependency of serde_derive), which is
+# otherwise MIT OR Apache-2.0.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Unicode-3.0",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Known upstream duplicates (platform shims); new ones show up as warnings.
+highlight = "all"
+allow-workspace = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

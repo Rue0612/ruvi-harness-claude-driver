@@ -1,0 +1,189 @@
+//! Capability probe: asks the installed Claude Code what it supports.
+//!
+//! `driver/initialize` starts Claude Code once with only an `initialize`
+//! control request on stdin. That needs no login and makes no API call. The
+//! answer carries the model catalog and version; a Claude Code that does not
+//! answer is too old for the stream-json control protocol the driver needs.
+
+use std::io::Write;
+use std::path::Path;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::claude_cmd;
+use crate::inbox::{self, Input};
+use crate::options::Options;
+use crate::rpc::Line;
+
+/// Longest wait for the probe's answer (the daemon allows 30 s per call).
+const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Reader tag for the probe's process (it has its own queue).
+const PROBE_TURN: u64 = 0;
+/// Control request id used by the probe.
+const PROBE_REQUEST_ID: &str = "ruvi-probe";
+
+/// A model from Claude Code's catalog, in the daemon's `ModelDescriptor` shape.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Model {
+    /// Value for `--model` (an alias such as `sonnet`, or a full id).
+    pub id: String,
+    /// Display name.
+    pub label: String,
+    /// Context window in tokens; Claude Code does not report it.
+    pub context_window: Option<u64>,
+}
+
+/// What the probe learned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    /// Claude Code version, when reported.
+    pub version: Option<String>,
+    /// Model catalog.
+    pub models: Vec<Model>,
+}
+
+/// Runs the probe in `cwd`.
+pub fn run(options: &Options, cwd: &Path) -> Result<Capabilities, String> {
+    let mut child = claude_cmd::command(options, &claude_cmd::probe_args(), cwd)
+        .spawn()
+        .map_err(|err| {
+            format!(
+                "could not start Claude Code `{}`: {err}",
+                options.claude.to_string_lossy()
+            )
+        })?;
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill();
+        return Err("Claude Code started without pipes".into());
+    };
+    let (tx, rx) = mpsc::channel();
+    inbox::spawn_claude_reader(stdout, tx, PROBE_TURN);
+    let request = json!({
+        "type": "control_request",
+        "request_id": PROBE_REQUEST_ID,
+        "request": { "subtype": "initialize" },
+    });
+    let sent = writeln!(stdin, "{request}").and_then(|()| stdin.flush());
+    // Closing stdin lets Claude Code exit after it answers.
+    drop(stdin);
+    let answer = sent
+        .map_err(|err| format!("could not talk to Claude Code: {err}"))
+        .and_then(|()| wait_for_answer(&rx));
+    let _ = child.kill();
+    let _ = child.wait();
+    answer.and_then(|response| parse(&response))
+}
+
+fn wait_for_answer(rx: &mpsc::Receiver<Input>) -> Result<Value, String> {
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    loop {
+        let input = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(input) => input,
+            Err(RecvTimeoutError::Timeout) => {
+                return Err("Claude Code did not answer the capability probe".into());
+            }
+            Err(RecvTimeoutError::Disconnected) => return Err(too_old()),
+        };
+        match input {
+            Input::Claude {
+                line: Line::Text(text),
+                ..
+            } => {
+                let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                if value["type"] == "control_response"
+                    && value["response"]["request_id"] == PROBE_REQUEST_ID
+                {
+                    return Ok(value["response"].clone());
+                }
+            }
+            Input::Claude {
+                line: Line::Eof, ..
+            } => return Err(too_old()),
+            Input::Claude {
+                line: Line::TooLarge,
+                ..
+            }
+            | Input::Daemon(_) => {}
+        }
+    }
+}
+
+fn too_old() -> String {
+    "Claude Code closed without answering the capability probe; it may be too old for \
+     headless stream-json control (update Claude Code)"
+        .into()
+}
+
+/// Reads the `initialize` answer. A catalog is required: it is how the driver
+/// tells a Claude Code with the control protocol from one without it.
+fn parse(response: &Value) -> Result<Capabilities, String> {
+    if response["subtype"] != "success" {
+        let error = response["error"].as_str().unwrap_or("unknown error");
+        return Err(format!("Claude Code refused the capability probe: {error}"));
+    }
+    let body = &response["response"];
+    let Some(list) = body["models"].as_array() else {
+        return Err(too_old());
+    };
+    let models = list
+        .iter()
+        .filter_map(|m| {
+            let id = m["value"].as_str()?;
+            let label = m["displayName"].as_str().unwrap_or(id);
+            Some(Model {
+                id: id.to_owned(),
+                label: label.to_owned(),
+                context_window: None,
+            })
+        })
+        .collect();
+    Ok(Capabilities {
+        version: body["claude_code_version"].as_str().map(str::to_owned),
+        models,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Shape taken from Claude Code 2.1's `initialize` answer.
+    #[test]
+    fn reads_the_model_catalog() {
+        let response = json!({
+            "subtype": "success", "request_id": PROBE_REQUEST_ID,
+            "response": {
+                "claude_code_version": "2.1.347",
+                "models": [
+                    { "value": "default", "displayName": "Default (recommended)" },
+                    { "value": "sonnet", "displayName": "Sonnet" },
+                    { "displayName": "no value, skipped" }
+                ]
+            }
+        });
+        let caps = parse(&response).unwrap();
+        assert_eq!(caps.version.as_deref(), Some("2.1.347"));
+        assert_eq!(caps.models.len(), 2);
+        assert_eq!(
+            caps.models[1],
+            Model {
+                id: "sonnet".into(),
+                label: "Sonnet".into(),
+                context_window: None
+            }
+        );
+    }
+
+    #[test]
+    fn missing_catalog_means_too_old() {
+        let response = json!({ "subtype": "success", "response": {} });
+        assert!(parse(&response).unwrap_err().contains("too old"));
+        let refused = json!({ "subtype": "error", "error": "nope" });
+        assert!(parse(&refused).unwrap_err().contains("nope"));
+    }
+}

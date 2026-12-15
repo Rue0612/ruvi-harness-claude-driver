@@ -1,0 +1,157 @@
+use serde_json::json;
+
+use super::*;
+
+const PROVIDER: &str = "claude";
+
+/// Shape taken from Claude Code 2.1 `system/init`.
+#[test]
+fn reads_session_and_tools_from_init() {
+    let init = json!({
+        "type": "system", "subtype": "init", "session_id": "abc",
+        "tools": ["Read", "Glob"], "permissionMode": "default"
+    });
+    assert_eq!(
+        translate(&init, PROVIDER),
+        Output::Init {
+            session_id: "abc".into(),
+            tools: vec!["Read".into(), "Glob".into()]
+        }
+    );
+}
+
+#[test]
+fn turns_assistant_blocks_into_text_and_tool_events() {
+    let msg = json!({
+        "type": "assistant",
+        "message": { "content": [
+            { "type": "thinking", "thinking": "hidden" },
+            { "type": "text", "text": "Looking." },
+            { "type": "tool_use", "name": "Bash", "input": { "command": "ls\n-la" } }
+        ]}
+    });
+    assert_eq!(
+        translate(&msg, PROVIDER),
+        Output::Events(vec![
+            AgentEvent::TextDelta {
+                text: "Looking.".into()
+            },
+            AgentEvent::ToolCall {
+                tool: "Bash".into(),
+                summary: "ls -la".into()
+            },
+        ])
+    );
+}
+
+#[test]
+fn long_summaries_are_cut() {
+    let summary = summarize(&json!({ "command": "x".repeat(500) }));
+    assert_eq!(summary.chars().count(), MAX_SUMMARY_CHARS + 1);
+    assert!(summary.ends_with('…'));
+}
+
+/// Shape from the Agent SDK's control protocol (`can_use_tool`).
+#[test]
+fn reads_permission_requests() {
+    let msg = json!({
+        "type": "control_request", "request_id": "r7",
+        "request": { "subtype": "can_use_tool", "tool_name": "Bash",
+                     "input": { "command": "cargo test" }, "tool_use_id": "tu1" }
+    });
+    assert_eq!(
+        translate(&msg, PROVIDER),
+        Output::PermissionRequest {
+            request_id: "r7".into(),
+            tool: "Bash".into(),
+            input: json!({ "command": "cargo test" }),
+            tool_use_id: Some("tu1".into()),
+        }
+    );
+    let other = json!({ "type": "control_request", "request_id": "r8",
+                        "request": { "subtype": "hook_callback" } });
+    assert_eq!(
+        translate(&other, PROVIDER),
+        Output::UnsupportedRequest {
+            request_id: "r8".into(),
+            subtype: "hook_callback".into()
+        }
+    );
+}
+
+#[test]
+fn rejected_rate_limit_is_a_quota_event() {
+    let msg = json!({ "type": "rate_limit_event",
+                      "rate_limit_info": { "status": "rejected", "rateLimitType": "five_hour" } });
+    let Output::Quota(quota) = translate(&msg, PROVIDER) else {
+        panic!("expected quota")
+    };
+    assert_eq!(quota.reason, "Claude Code five_hour limit reached");
+    assert!(quota.recoverable);
+    let warning = json!({ "type": "rate_limit_event",
+                          "rate_limit_info": { "status": "allowed_warning" } });
+    assert_eq!(translate(&warning, PROVIDER), Output::Ignored);
+}
+
+/// Shape taken from Claude Code 2.1 with no credentials.
+#[test]
+fn reads_an_error_result() {
+    let msg = json!({
+        "type": "result", "subtype": "success", "is_error": true,
+        "result": "Not logged in · Please run /login", "api_error": "no_credential",
+        "api_error_status": null, "terminal_reason": "api_error", "total_cost_usd": 0,
+        "usage": { "input_tokens": 0, "output_tokens": 0 }
+    });
+    let Output::Result(result) = translate(&msg, PROVIDER) else {
+        panic!("expected result")
+    };
+    assert!(result.is_error);
+    assert_eq!(result.stop_reason.as_deref(), Some("api_error"));
+    assert_eq!(quota_from_result(&result, PROVIDER), None);
+}
+
+#[test]
+fn counts_cache_tokens_and_cost() {
+    let msg = json!({
+        "type": "result", "is_error": false, "result": "done", "stop_reason": "end_turn",
+        "total_cost_usd": 0.012_345_6,
+        "usage": { "input_tokens": 10, "cache_read_input_tokens": 100,
+                   "cache_creation_input_tokens": 5, "output_tokens": 7 }
+    });
+    let Output::Result(result) = translate(&msg, PROVIDER) else {
+        panic!("expected result")
+    };
+    assert_eq!(result.stop_reason.as_deref(), Some("end_turn"));
+    assert_eq!(
+        result.usage,
+        Some(AgentEvent::Usage {
+            input_tokens: 115,
+            output_tokens: 7,
+            cost_micros: 12_346
+        })
+    );
+}
+
+#[test]
+fn http_429_result_is_a_quota_event() {
+    let result = TurnResult {
+        is_error: true,
+        text: "rate limited".into(),
+        api_error_status: Some(429),
+        ..TurnResult::default()
+    };
+    let quota = quota_from_result(&result, PROVIDER).unwrap();
+    assert_eq!(quota.http_status, Some(429));
+}
+
+#[test]
+fn unknown_types_are_ignored() {
+    assert_eq!(
+        translate(&json!({ "type": "future_thing" }), PROVIDER),
+        Output::Ignored
+    );
+    assert_eq!(
+        translate(&json!({ "type": "control_response" }), PROVIDER),
+        Output::Ignored
+    );
+}
