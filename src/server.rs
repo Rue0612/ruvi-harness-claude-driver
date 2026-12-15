@@ -1,0 +1,257 @@
+//! The driver's main loop: serves `driver/*` requests from `ruvi-harnessd`.
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::claude_cmd::{Mode, SessionFlag, TurnSpec};
+use crate::inbox::Input;
+use crate::options::Options;
+use crate::rpc::{self, DecodeError, Incoming, Line, Outbox, codes};
+use crate::turn::{self, TurnCtx, TurnEnd, TurnRequest};
+use crate::{probe, protocol, session_id};
+
+/// A session the daemon opened.
+struct Session {
+    cwd: PathBuf,
+    model: Option<String>,
+    /// Claude Code already has this session on disk (resume, not create).
+    started: bool,
+    /// `TaskCapsule` text to put before the first prompt.
+    capsule_context: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InitializeParams {
+    protocol_version: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionOpenParams {
+    cwd: PathBuf,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    resume_session_id: Option<String>,
+    #[serde(default)]
+    capsule_context: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PromptParams {
+    session_id: String,
+    prompt: String,
+    mode: PromptMode,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum PromptMode {
+    Plan,
+    Build,
+}
+
+/// Whether the loop should keep going after a message.
+enum Flow {
+    Continue,
+    Exit,
+}
+
+/// The driver state.
+pub struct Driver<W: Write> {
+    options: Options,
+    out: Outbox<W>,
+    inbox: Receiver<Input>,
+    inbox_tx: Sender<Input>,
+    sessions: HashMap<String, Session>,
+}
+
+impl<W: Write> Driver<W> {
+    /// Creates a driver writing to `out` and reading from `inbox`, whose
+    /// sender the daemon reader thread already holds a clone of.
+    pub fn new(options: Options, out: W, inbox: Receiver<Input>, inbox_tx: Sender<Input>) -> Self {
+        Self {
+            options,
+            out: Outbox::new(out),
+            inbox,
+            inbox_tx,
+            sessions: HashMap::new(),
+        }
+    }
+
+    /// Serves until the daemon closes stdin or sends `driver/shutdown`.
+    pub fn run(&mut self) {
+        while let Ok(input) = self.inbox.recv() {
+            let Input::Daemon(line) = input else {
+                // Leftover output of a finished turn's process.
+                continue;
+            };
+            let text = match line {
+                Ok(Line::Text(text)) => text,
+                Ok(Line::TooLarge) => continue,
+                Ok(Line::Eof) | Err(_) => return,
+            };
+            if matches!(self.on_line(&text), Flow::Exit) {
+                return;
+            }
+        }
+    }
+
+    fn on_line(&mut self, text: &str) -> Flow {
+        match rpc::decode(text) {
+            Ok(Incoming::Request { id, method, params }) => self.on_request(&id, &method, params),
+            Ok(Incoming::Notification { method, .. }) if method == protocol::SHUTDOWN => Flow::Exit,
+            // A cancel with no turn running, or a late permission answer.
+            Ok(Incoming::Notification { .. } | Incoming::Response { .. }) => Flow::Continue,
+            Err(DecodeError::Parse(msg)) => {
+                self.reply_error(&Value::Null, codes::PARSE_ERROR, &msg)
+            }
+            Err(DecodeError::Invalid(msg)) => {
+                self.reply_error(&Value::Null, codes::INVALID_REQUEST, &msg)
+            }
+        }
+    }
+
+    fn on_request(&mut self, id: &Value, method: &str, params: Value) -> Flow {
+        let answer = match method {
+            protocol::INITIALIZE => parse(params).and_then(|p| self.initialize(&p)),
+            protocol::SESSION_OPEN => parse(params).and_then(|p| self.session_open(p)),
+            protocol::PROMPT => match parse(params) {
+                Ok(p) => return self.prompt(id, p),
+                Err(err) => Err(err),
+            },
+            protocol::FORK => Err((
+                codes::METHOD_NOT_FOUND,
+                "this driver does not fork sessions".into(),
+            )),
+            _ => Err((
+                codes::METHOD_NOT_FOUND,
+                format!("unknown method `{method}`"),
+            )),
+        };
+        match answer {
+            Ok(result) => {
+                let _ = self.out.respond(id, &result);
+                Flow::Continue
+            }
+            Err((code, message)) => self.reply_error(id, code, &message),
+        }
+    }
+
+    fn initialize(&self, params: &InitializeParams) -> Result<Value, (i64, String)> {
+        if params.protocol_version != protocol::PROTOCOL_VERSION {
+            return Err((
+                codes::INVALID_PARAMS,
+                format!(
+                    "protocol version {} (this driver speaks {})",
+                    params.protocol_version,
+                    protocol::PROTOCOL_VERSION
+                ),
+            ));
+        }
+        let cwd = std::env::current_dir().map_err(|err| (codes::CLAUDE_ERROR, err.to_string()))?;
+        let caps = probe::run(&self.options, &cwd).map_err(|err| (codes::CLAUDE_ERROR, err))?;
+        if let Some(version) = &caps.version {
+            eprintln!("ruvi-harness-claude-driver: using Claude Code {version}");
+        }
+        Ok(json!({
+            "protocolVersion": protocol::PROTOCOL_VERSION,
+            "models": caps.models,
+            "supportsFork": false,
+            "supportsRollback": false,
+            "supportsQuotaSignals": true,
+        }))
+    }
+
+    fn session_open(&mut self, params: SessionOpenParams) -> Result<Value, (i64, String)> {
+        if !params.cwd.is_dir() {
+            return Err((
+                codes::INVALID_PARAMS,
+                format!("cwd {} is not a directory", params.cwd.display()),
+            ));
+        }
+        let (id, started) = match params.resume_session_id {
+            Some(id) if session_id::is_uuid(&id) => (id, true),
+            Some(_) => {
+                return Err((
+                    codes::INVALID_PARAMS,
+                    "resumeSessionId must be a UUID".into(),
+                ));
+            }
+            None => (
+                session_id::new_v4().map_err(|err| (codes::CLAUDE_ERROR, err.to_string()))?,
+                false,
+            ),
+        };
+        let session = Session {
+            cwd: params.cwd,
+            model: params.model,
+            started,
+            capsule_context: params.capsule_context.filter(|c| !c.trim().is_empty()),
+        };
+        self.sessions.insert(id.clone(), session);
+        Ok(json!({ "sessionId": id }))
+    }
+
+    fn prompt(&mut self, id: &Value, params: PromptParams) -> Flow {
+        let Some(session) = self.sessions.get_mut(&params.session_id) else {
+            return self.reply_error(id, codes::INVALID_PARAMS, "unknown sessionId");
+        };
+        let prompt = match session.capsule_context.take() {
+            Some(context) => format!("{context}\n\n{}", params.prompt),
+            None => params.prompt,
+        };
+        let session_flag = if session.started {
+            SessionFlag::Resume(&params.session_id)
+        } else {
+            SessionFlag::Create(&params.session_id)
+        };
+        let request = TurnRequest {
+            session_id: &params.session_id,
+            cwd: &session.cwd,
+            spec: TurnSpec {
+                session: session_flag,
+                model: session.model.as_deref(),
+                mode: match params.mode {
+                    PromptMode::Plan => Mode::Plan,
+                    PromptMode::Build => Mode::Build,
+                },
+            },
+            prompt: &prompt,
+        };
+        let mut ctx = TurnCtx {
+            options: &self.options,
+            out: &mut self.out,
+            inbox: &self.inbox,
+            inbox_tx: &self.inbox_tx,
+        };
+        let end = turn::run(&mut ctx, &request);
+        // Claude Code writes the session file as soon as the turn starts, so
+        // later turns resume it even when this one failed.
+        session.started = true;
+        match end {
+            TurnEnd::Finished(stop_reason) => {
+                let _ = self.out.respond(id, &json!({ "stopReason": stop_reason }));
+                Flow::Continue
+            }
+            TurnEnd::Failed(message) => self.reply_error(id, codes::CLAUDE_ERROR, &message),
+            TurnEnd::Shutdown => Flow::Exit,
+        }
+    }
+
+    fn reply_error(&mut self, id: &Value, code: i64, message: &str) -> Flow {
+        let _ = self.out.respond_error(id, code, message);
+        Flow::Continue
+    }
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(params: Value) -> Result<T, (i64, String)> {
+    serde_json::from_value(params).map_err(|err| (codes::INVALID_PARAMS, err.to_string()))
+}

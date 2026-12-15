@@ -1,0 +1,189 @@
+//! End-to-end tests: the driver binary against a scripted fake Claude Code.
+//!
+//! Each test plays the daemon's side of `ruvi-harness-driver` v1 and checks
+//! what reaches the daemon and what reaches Claude Code.
+
+mod support;
+
+use serde_json::{Value, json};
+use support::Daemon;
+
+fn prompt(daemon: &mut Daemon, session: &str, text: &str, mode: &str) -> Value {
+    daemon.request(
+        "driver/prompt",
+        &json!({ "sessionId": session, "prompt": text, "mode": mode }),
+    )
+}
+
+/// `initialize` reports the catalog Claude Code gave the probe.
+#[test]
+fn initialize_returns_claude_models() {
+    let mut daemon = Daemon::start("init", &[]);
+    let id = daemon.request("driver/initialize", &json!({ "protocolVersion": 1 }));
+    let (_, response) = daemon.until_response(&id);
+    assert_eq!(
+        response["result"],
+        json!({
+            "protocolVersion": 1,
+            "models": [{ "id": "sonnet", "label": "Sonnet", "context_window": null }],
+            "supportsFork": false,
+            "supportsRollback": false,
+            "supportsQuotaSignals": true,
+        })
+    );
+    let bad = daemon.request("driver/initialize", &json!({ "protocolVersion": 2 }));
+    assert_eq!(daemon.until_response(&bad).1["error"]["code"], -32602);
+    assert!(daemon.close().success());
+}
+
+/// A build turn streams text, the tool call, usage and completion; the
+/// second turn resumes the session the first one created.
+#[test]
+fn build_turn_streams_events_then_resumes() {
+    let mut daemon = Daemon::start("text", &[]);
+    let session = daemon.open_session();
+    let id = prompt(&mut daemon, &session, "SCENARIO:text", "build");
+    let (events, response) = daemon.until_response(&id);
+    assert_eq!(response["result"], json!({ "stopReason": "completed" }));
+    assert_eq!(
+        events,
+        vec![
+            json!({ "type": "text_delta", "text": "hello" }),
+            json!({ "type": "tool_call", "tool": "Read", "summary": "src/main.rs" }),
+            json!({ "type": "usage", "input_tokens": 3, "output_tokens": 4, "cost_micros": 500_000 }),
+            json!({ "type": "completed", "stop_reason": "completed" }),
+        ]
+    );
+    let again = prompt(&mut daemon, &session, "SCENARIO:text", "build");
+    daemon.until_response(&again);
+    let runs = daemon.claude_runs();
+    assert!(runs[0].contains(&format!("--session-id {session}")));
+    assert!(runs[0].contains("--permission-mode acceptEdits"));
+    assert!(runs[1].contains(&format!("--resume {session}")));
+    assert!(daemon.close().success());
+}
+
+/// A permission prompt goes to the daemon; only an explicit allow allows.
+#[test]
+fn permission_prompts_ask_the_daemon_and_fail_closed() {
+    let mut daemon = Daemon::start("perm", &[]);
+    let session = daemon.open_session();
+    for (answer, expected) in [
+        (json!({ "result": { "decision": "allow" } }), "allowed"),
+        (json!({ "result": { "decision": "deny" } }), "denied"),
+        (
+            json!({ "error": { "code": -32601, "message": "method not handled" } }),
+            "denied",
+        ),
+    ] {
+        let id = prompt(&mut daemon, &session, "SCENARIO:permission", "build");
+        let ask = daemon.next();
+        assert_eq!(ask["method"], "driver/request_permission");
+        assert_eq!(ask["params"]["tool"], "Bash");
+        assert_eq!(ask["params"]["summary"], "cargo test");
+        assert_eq!(ask["params"]["sessionId"], session.as_str());
+        let mut reply = json!({ "jsonrpc": "2.0", "id": ask["id"] });
+        reply
+            .as_object_mut()
+            .unwrap()
+            .extend(answer.as_object().unwrap().clone());
+        daemon.send(&reply);
+        let (events, response) = daemon.until_response(&id);
+        assert_eq!(events[0], json!({ "type": "text_delta", "text": expected }));
+        assert_eq!(response["result"]["stopReason"], "completed");
+    }
+    assert!(daemon.close().success());
+}
+
+/// A plan turn offers only read-only tools, and is stopped if Claude Code
+/// reports any other tool.
+#[test]
+fn plan_turn_stops_when_write_tools_appear() {
+    let mut daemon = Daemon::start("plan", &[]);
+    let session = daemon.open_session();
+    let id = prompt(&mut daemon, &session, "SCENARIO:plan-escape", "plan");
+    let (_, response) = daemon.until_response(&id);
+    assert_eq!(response["error"]["code"], -32000);
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Bash")
+    );
+    assert!(daemon.claude_runs()[0].contains("--tools Read,Grep,Glob,WebFetch,WebSearch"));
+    assert!(daemon.close().success());
+}
+
+/// `driver/cancel` interrupts Claude Code and the turn ends as cancelled.
+#[test]
+fn cancel_interrupts_the_turn() {
+    let mut daemon = Daemon::start("cancel", &[]);
+    let session = daemon.open_session();
+    let id = prompt(&mut daemon, &session, "SCENARIO:cancel", "build");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    daemon.notify("driver/cancel", &json!({ "sessionId": session }));
+    let (events, response) = daemon.until_response(&id);
+    assert_eq!(response["result"]["stopReason"], "cancelled");
+    assert_eq!(
+        events.last().unwrap(),
+        &json!({ "type": "completed", "stop_reason": "cancelled" })
+    );
+    assert!(daemon.close().success());
+}
+
+/// A hit limit becomes one `quota_exhausted` event, not an error.
+#[test]
+fn rate_limit_becomes_a_quota_event() {
+    let mut daemon = Daemon::start("quota", &[]);
+    let session = daemon.open_session();
+    let id = prompt(&mut daemon, &session, "SCENARIO:quota", "build");
+    let (events, response) = daemon.until_response(&id);
+    assert_eq!(response["result"]["stopReason"], "quota_exhausted");
+    let quotas: Vec<_> = events
+        .iter()
+        .filter(|e| e["type"] == "quota_exhausted")
+        .collect();
+    assert_eq!(quotas.len(), 1);
+    assert_eq!(quotas[0]["reason"], "Claude Code five_hour limit reached");
+    assert!(daemon.close().success());
+}
+
+/// Claude Code errors (such as no login) and crashes answer the prompt with
+/// an error, and the driver keeps serving.
+#[test]
+fn claude_errors_answer_the_prompt() {
+    let mut daemon = Daemon::start("errors", &[]);
+    let session = daemon.open_session();
+    let id = prompt(&mut daemon, &session, "SCENARIO:not-logged-in", "build");
+    let (_, response) = daemon.until_response(&id);
+    assert_eq!(response["error"]["message"], "Claude Code: Not logged in");
+    let id = prompt(&mut daemon, &session, "SCENARIO:crash", "build");
+    let (_, response) = daemon.until_response(&id);
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("without finishing")
+    );
+    assert!(daemon.close().success());
+}
+
+/// Protocol misuse gets JSON-RPC errors instead of a crash.
+#[test]
+fn bad_requests_get_errors() {
+    let mut daemon = Daemon::start("bad", &[]);
+    let id = daemon.request("driver/unknown", &json!({}));
+    assert_eq!(daemon.until_response(&id).1["error"]["code"], -32601);
+    let id = daemon.request(
+        "driver/prompt",
+        &json!({ "sessionId": "nope", "prompt": "x", "mode": "build" }),
+    );
+    assert_eq!(daemon.until_response(&id).1["error"]["code"], -32602);
+    let id = daemon.request(
+        "driver/session_open",
+        &json!({ "taskId": "t", "cwd": daemon.dir, "resumeSessionId": "--evil" }),
+    );
+    assert_eq!(daemon.until_response(&id).1["error"]["code"], -32602);
+    daemon.notify("driver/shutdown", &Value::Null);
+    assert!(daemon.close().success());
+}
