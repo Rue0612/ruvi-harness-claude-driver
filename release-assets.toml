@@ -1,0 +1,13 @@
+# The executables each GitHub release ships, one per platform.
+#
+# The driver is not a Ruvi plugin (ruvi ADR 0012: drivers sit on $PATH and
+# ruvi-harness starts them), so there is no ruvi-plugin.toml. This file keeps
+# the same `platform = "asset"` shape as its `[release.assets]` table. The
+# release workflow fails if it builds anything not listed here, or misses
+# anything that is.
+
+[assets]
+x86_64-linux = "ruvi-harness-claude-driver-x86_64-linux"
+aarch64-linux = "ruvi-harness-claude-driver-aarch64-linux"
+aarch64-macos = "ruvi-harness-claude-driver-aarch64-macos"
+x86_64-macos = "ruvi-harness-claude-driver-x86_64-macos"

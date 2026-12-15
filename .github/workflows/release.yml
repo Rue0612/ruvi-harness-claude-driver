@@ -1,0 +1,169 @@
+# Builds one executable per platform and publishes them on version tags.
+#
+# Each asset is a plain executable named in release-assets.toml, and
+# SHA256SUMS lists their hashes. Users put the one for their platform on
+# $PATH; ruvi-harness starts it (ruvi ADR 0012).
+#
+# On a tag the full CI runs first, so a tag never ships an unverified commit.
+# A pull request that touches the release setup builds every asset without
+# publishing anything, so the matrix is tested before a tag needs it.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - release-assets.toml
+      - Cargo.toml
+      - Cargo.lock
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+
+jobs:
+  ci:
+    name: CI
+    # A pull request already runs CI on its own.
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build ${{ matrix.platform }}
+    needs: ci
+    if: always() && (needs.ci.result == 'success' || needs.ci.result == 'skipped')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux builds are static (musl), so they run on any distribution.
+          - platform: x86_64-linux
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            runs_here: true
+          - platform: aarch64-linux
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            runs_here: true
+          - platform: aarch64-macos
+            os: macos-latest
+            target: aarch64-apple-darwin
+            runs_here: true
+          # Cross-compiled on the Apple silicon runner.
+          - platform: x86_64-macos
+            os: macos-latest
+            target: x86_64-apple-darwin
+            runs_here: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        run: |
+          rustup toolchain install --no-self-update
+          rustup target add ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Smoke test
+        if: matrix.runs_here
+        run: |
+          ./target/${{ matrix.target }}/release/ruvi-harness-claude-driver --version
+          ./target/${{ matrix.target }}/release/ruvi-harness-claude-driver --help
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/ruvi-harness-claude-driver \
+            dist/ruvi-harness-claude-driver-${{ matrix.platform }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ruvi-harness-claude-driver-${{ matrix.platform }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  assemble:
+    name: Check assets and write SHA256SUMS
+    needs: build
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ruvi-harness-claude-driver-*
+          path: dist
+          merge-multiple: true
+      # Every asset release-assets.toml names must exist, and nothing else may
+      # be shipped.
+      - name: Match the assets to release-assets.toml
+        run: |
+          python3 - <<'EOF'
+          import os, sys, tomllib
+          with open("release-assets.toml", "rb") as f:
+              listed = set(tomllib.load(f)["assets"].values())
+          built = set(os.listdir("dist"))
+          for name in sorted(listed - built):
+              print(f"::error::release-assets.toml lists {name}, which was not built")
+          for name in sorted(built - listed):
+              print(f"::error::{name} was built but release-assets.toml does not list it")
+          sys.exit(1 if listed != built else 0)
+          EOF
+      # On a tag, the tag must match the version in Cargo.toml.
+      - name: Match the tag to the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          python3 - <<'EOF'
+          import os, sys, tomllib
+          tag = os.environ["GITHUB_REF_NAME"]
+          with open("Cargo.toml", "rb") as f:
+              crate = tomllib.load(f)["package"]["version"]
+          if tag != f"v{crate}":
+              print(f"::error::tag {tag}, Cargo.toml {crate}")
+              sys.exit(1)
+          EOF
+      - name: Write SHA256SUMS
+        run: |
+          (cd dist && sha256sum -- ruvi-harness-claude-driver-* > SHA256SUMS)
+          cat dist/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Publish GitHub release
+    needs: assemble
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: dist
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --generate-notes \
+            dist/*
