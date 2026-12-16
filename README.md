@@ -59,45 +59,54 @@ Ruvi ──▶ ruvi-harnessd ──stdio, driver v1──▶ ruvi-harness-claude
 
 1. Install Claude Code with its native installer and log in once with
    `claude`, or have an Anthropic API key ready.
-2. Download the executable for your platform from the
-   [latest release](https://github.com/Rue0612/ruvi-harness-claude-driver/releases),
-   check it against `SHA256SUMS`, make it executable and put it on your
-   `$PATH`, for example as `~/.local/bin/ruvi-harness-claude-driver`.
-3. Add a backend to ruvi-harness in Ruvi's `config.toml`, as below.
+2. List the agent in Ruvi's `config.toml`:
 
-### With a Claude subscription
+   ```toml
+   [plugin.ruvi-harness.config.agents.claude]
+   kind    = "driver"
+   url     = "https://github.com/Rue0612/ruvi-harness-claude-driver"
+   version = "0.1"
+   ```
 
-```toml
-[plugin.config.backends.claude]
-kind = "driver"
-command = ["~/.local/bin/ruvi-harness-claude-driver"]
-egress_hosts = ["api.anthropic.com"]
-# ~/.local/bin/claude links into this folder.
-tool_paths = ["~/.local/share/claude"]
-# Claude Code's own login file, mounted read-only in the agent's home.
-home_files = [{ source = "~/.claude/.credentials.json", target = ".claude/.credentials.json" }]
-```
+3. Run `ruvi --sync` (or open `:Packages`). Ruvi downloads the executable for
+   your platform from this repository's release, checks it against
+   `SHA256SUMS` and pins it in `packages.lock`. Nothing to build or put on
+   `$PATH`.
 
-The file is mounted read-only, so Claude Code cannot save a refreshed login
-there. If a turn fails with a login error, run `claude` once outside the
+That is all for a Claude subscription. The driver's
+[`ruvi-sidecar.toml`](./ruvi-sidecar.toml) gives ruvi-harness its defaults:
+the agent may reach `api.anthropic.com`, run `claude` from
+`~/.local/share/claude` (where `~/.local/bin/claude` links), and read your
+Claude Code login, `~/.claude/.credentials.json`, mounted read-only in its
+home. Any of these keys you write in the agent's table replaces that default.
+
+The login file is mounted read-only, so Claude Code cannot save a refreshed
+login there. If a turn fails with a login error, run `claude` once outside the
 harness to refresh it.
 
 ### With an Anthropic API key
 
 ```toml
-[plugin.config.backends.claude]
+[plugin.ruvi-harness.config.agents.claude]
 kind = "driver"
-command = ["~/.local/bin/ruvi-harness-claude-driver"]
-egress_hosts = ["api.anthropic.com"]
-tool_paths = ["~/.local/share/claude"]
+url = "https://github.com/Rue0612/ruvi-harness-claude-driver"
+version = "0.1"
+# No subscription login to mount.
+home_files = []
 # The harness proxy adds the key; the agent only ever sees a placeholder.
 inject = [{ host = "api.anthropic.com", header = "x-api-key", value_file = "~/.config/ruvi/anthropic-api-key" }]
 env = { ANTHROPIC_BASE_URL = "http://api.anthropic.com", ANTHROPIC_API_KEY = "placeholder" }
 ```
 
+### A driver you build yourself
+
+`cargo build --release`, then name it with `command` instead of `url` and
+`version`, and write `egress_hosts`, `tool_paths` and `home_files` as above:
+the defaults come with Ruvi's install only.
+
 ## Options
 
-Pass them after the executable in `command`.
+Pass them in the agent's `args` (or after the executable in `command`).
 
 | Option                            | Default       | What it does                                                        |
 | --------------------------------- | ------------- | ------------------------------------------------------------------- |
@@ -149,7 +158,7 @@ they need no login and spend nothing.
 
 Bump `version` in `Cargo.toml`, merge, then push a signed tag such as
 `v0.2.0`. `.github/workflows/release.yml` runs the full CI, builds the four
-executables listed in `release-assets.toml`, checks that the tag matches the
+executables listed in `[release] assets` of `ruvi-sidecar.toml`, checks that the tag matches the
 version and that every listed asset was built, and publishes them with
 `SHA256SUMS` on the GitHub release.
 
