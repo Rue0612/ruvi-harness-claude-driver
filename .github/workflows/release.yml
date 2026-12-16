@@ -1,8 +1,8 @@
 # Builds one executable per platform and publishes them on version tags.
 #
-# Each asset is a plain executable named in release-assets.toml, and
-# SHA256SUMS lists their hashes. Users put the one for their platform on
-# $PATH; ruvi-harness starts it (ruvi ADR 0012).
+# Each asset is a plain executable named in `[release] assets` of
+# ruvi-sidecar.toml, and SHA256SUMS lists their hashes. Ruvi downloads the one
+# for the user's platform and ruvi-harness starts it (ruvi ADRs 0012, 0025).
 #
 # On a tag the full CI runs first, so a tag never ships an unverified commit.
 # A pull request that touches the release setup builds every asset without
@@ -16,7 +16,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
-      - release-assets.toml
+      - ruvi-sidecar.toml
       - Cargo.toml
       - Cargo.lock
   workflow_dispatch:
@@ -106,19 +106,19 @@ jobs:
           pattern: ruvi-harness-claude-driver-*
           path: dist
           merge-multiple: true
-      # Every asset release-assets.toml names must exist, and nothing else may
+      # Every asset ruvi-sidecar.toml names must exist, and nothing else may
       # be shipped.
-      - name: Match the assets to release-assets.toml
+      - name: Match the assets to ruvi-sidecar.toml
         run: |
           python3 - <<'EOF'
           import os, sys, tomllib
-          with open("release-assets.toml", "rb") as f:
-              listed = set(tomllib.load(f)["assets"].values())
+          with open("ruvi-sidecar.toml", "rb") as f:
+              listed = set(tomllib.load(f)["release"]["assets"].values())
           built = set(os.listdir("dist"))
           for name in sorted(listed - built):
-              print(f"::error::release-assets.toml lists {name}, which was not built")
+              print(f"::error::ruvi-sidecar.toml lists {name}, which was not built")
           for name in sorted(built - listed):
-              print(f"::error::{name} was built but release-assets.toml does not list it")
+              print(f"::error::{name} was built but ruvi-sidecar.toml does not list it")
           sys.exit(1 if listed != built else 0)
           EOF
       # On a tag, the tag must match the version in Cargo.toml.

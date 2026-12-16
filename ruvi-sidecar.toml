@@ -1,0 +1,32 @@
+# Read by Ruvi and ruvi-harness, so a user only lists the agent:
+#
+#   [plugin.ruvi-harness.config.agents.claude]
+#   kind    = "driver"
+#   url     = "https://github.com/Rue0612/ruvi-harness-claude-driver"
+#   version = "0.1"
+#
+# `ruvi --sync` downloads this release's executable for the user's platform,
+# checks it against SHA256SUMS and pins it in packages.lock (ruvi decision
+# 0025). The release workflow fails if it builds anything not listed in
+# `[release] assets`, or misses anything that is.
+
+[sidecar]
+executable = "ruvi-harness-claude-driver"
+
+[release.assets]
+x86_64-linux = "ruvi-harness-claude-driver-x86_64-linux"
+aarch64-linux = "ruvi-harness-claude-driver-aarch64-linux"
+aarch64-macos = "ruvi-harness-claude-driver-aarch64-macos"
+x86_64-macos = "ruvi-harness-claude-driver-x86_64-macos"
+
+# Defaults ruvi-harness uses for this agent (harness decision 0006). A key the
+# user writes in the agent's table replaces the default whole.
+[driver]
+# Claude Code talks to the Anthropic API only.
+egress_hosts = ["api.anthropic.com"]
+# Claude Code's native installer puts `claude` here; ~/.local/bin/claude
+# links into it.
+tool_paths = ["~/.local/share/claude"]
+# Claude Code's own login, mounted read-only in the agent's home. API-key
+# users set `home_files = []` and an `inject` entry instead.
+home_files = [{ source = "~/.claude/.credentials.json", target = ".claude/.credentials.json" }]
