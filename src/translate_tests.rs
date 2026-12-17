@@ -15,7 +15,8 @@ fn reads_session_and_tools_from_init() {
         translate(&init, PROVIDER),
         Output::Init {
             session_id: "abc".into(),
-            tools: vec!["Read".into(), "Glob".into()]
+            tools: vec!["Read".into(), "Glob".into()],
+            version: None,
         }
     );
 }

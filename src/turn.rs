@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::claude_cmd::{self, Mode, TurnSpec};
+use crate::cost::CostMeter;
 use crate::events::AgentEvent;
 use crate::inbox::{self, Input};
 use crate::options::Options;
@@ -54,6 +55,8 @@ pub struct TurnCtx<'a, W: Write> {
     pub inbox: &'a Receiver<Input>,
     /// Sender for the Claude Code reader thread.
     pub inbox_tx: &'a Sender<Input>,
+    /// What this session has already reported as spent.
+    pub cost: &'a mut CostMeter,
 }
 
 /// What to run.
@@ -111,6 +114,8 @@ struct Turn<'a, 'w, W: Write> {
     stop: Stop,
     failure: Option<String>,
     deadline: Option<Instant>,
+    /// Claude Code's release, from `system/init`.
+    version: Option<String>,
 }
 
 /// Runs one turn to its end.
@@ -146,6 +151,7 @@ pub fn run<W: Write>(ctx: &mut TurnCtx<'_, W>, request: &TurnRequest<'_>) -> Tur
         stop: Stop::Running,
         failure: None,
         deadline: None,
+        version: None,
     };
     let message = json!({
         "type": "user",
@@ -214,7 +220,14 @@ impl<W: Write> Turn<'_, '_, W> {
             return;
         };
         match translate::translate(&value, &self.ctx.options.provider_id) {
-            Output::Init { session_id, tools } => self.on_init(&session_id, &tools),
+            Output::Init {
+                session_id,
+                tools,
+                version,
+            } => {
+                self.version = version;
+                self.on_init(&session_id, &tools);
+            }
             Output::Events(events) => events.iter().for_each(|e| self.emit(e)),
             Output::Quota(quota) => {
                 if !self.quota_sent {
@@ -345,8 +358,14 @@ impl<W: Write> Turn<'_, '_, W> {
             self.quota_sent = true;
             self.emit(&AgentEvent::QuotaExhausted(quota));
         }
-        if let Some(usage) = &result.usage {
-            self.emit(usage);
+        if let Some(mut usage) = result.usage.clone() {
+            if let AgentEvent::Usage { cost_micros, .. } = &mut usage {
+                *cost_micros = self
+                    .ctx
+                    .cost
+                    .turn_cost(*cost_micros, self.version.as_deref());
+            }
+            self.emit(&usage);
         }
         if self.cancelled {
             self.complete(STOP_CANCELLED)
