@@ -53,6 +53,8 @@ pub enum Output {
         session_id: String,
         /// Tools offered to the model.
         tools: Vec<String>,
+        /// Claude Code's release, when reported.
+        version: Option<String>,
     },
     /// Events to forward to the daemon.
     Events(Vec<AgentEvent>),
@@ -102,6 +104,7 @@ pub fn translate(message: &Value, provider_id: &str) -> Output {
                         .collect()
                 })
                 .unwrap_or_default(),
+            version: str_at(message, "claude_code_version").map(str::to_owned),
         },
         Some("assistant") => Output::Events(assistant_events(&message["message"]["content"])),
         Some("rate_limit_event") => rate_limit(&message["rate_limit_info"], provider_id),

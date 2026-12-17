@@ -6,6 +6,7 @@
 //! agent log; stdout carries protocol messages only.
 
 mod claude_cmd;
+mod cost;
 mod events;
 mod inbox;
 mod options;

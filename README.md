@@ -128,6 +128,11 @@ There is no option to skip permission prompts.
   context, if any, goes before the first prompt.
 - Text, tool calls and usage stream back as `driver/event` notifications, then
   `completed` with Claude Code's stop reason.
+- A `usage` event carries the tokens and cost of its turn only. Claude Code
+  2.1.277 and later report the cost of a resumed session as a running total,
+  so the driver sends the difference. A session resumed from an earlier driver
+  process reports its whole history on the first turn. The cost is Claude
+  Code's own estimate, not your bill.
 - `driver/cancel` interrupts Claude Code and ends the turn with stop reason
   `cancelled`. If it does not stop within 10 seconds, the driver ends it.
 - A rejected rate limit or an HTTP 429 becomes one `quota_exhausted` event and

@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::claude_cmd::{Mode, SessionFlag, TurnSpec};
+use crate::cost::CostMeter;
 use crate::inbox::Input;
 use crate::options::Options;
 use crate::rpc::{self, DecodeError, Incoming, Line, Outbox, codes};
@@ -23,6 +24,7 @@ struct Session {
     started: bool,
     /// `TaskCapsule` text to put before the first prompt.
     capsule_context: Option<String>,
+    cost: CostMeter,
 }
 
 #[derive(Deserialize)]
@@ -195,6 +197,7 @@ impl<W: Write> Driver<W> {
             model: params.model,
             started,
             capsule_context: params.capsule_context.filter(|c| !c.trim().is_empty()),
+            cost: CostMeter::default(),
         };
         self.sessions.insert(id.clone(), session);
         Ok(json!({ "sessionId": id }))
@@ -231,6 +234,7 @@ impl<W: Write> Driver<W> {
             out: &mut self.out,
             inbox: &self.inbox,
             inbox_tx: &self.inbox_tx,
+            cost: &mut session.cost,
         };
         let end = turn::run(&mut ctx, &request);
         // Claude Code writes the session file as soon as the turn starts, so

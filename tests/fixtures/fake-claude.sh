@@ -19,6 +19,13 @@ result() {
 }
 IFS= read -r first || exit 0
 case "$first" in
+  *SCENARIO:running-total*)
+    # Like Claude Code 2.1.277 and later on a resumed session: the cost is
+    # the session's total so far. Run n reports n*n quarters of a dollar.
+    runs=$(grep -c . "$FAKE_CLAUDE_LOG")
+    cents=$((runs * runs * 25))
+    printf '{"type":"system","subtype":"init","session_id":"%s","tools":["Read"],"claude_code_version":"2.1.346"}\n' "$session"
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"done","terminal_reason":"completed","total_cost_usd":%d.%02d,"usage":{"input_tokens":3,"output_tokens":4}}\n' $((cents / 100)) $((cents % 100)) ;;
   *'"subtype":"initialize"'*)
     printf '{"type":"control_response","response":{"subtype":"success","request_id":"ruvi-probe","response":{"claude_code_version":"9.9.9","models":[{"value":"sonnet","displayName":"Sonnet"}]}}}\n'
     cat > /dev/null
