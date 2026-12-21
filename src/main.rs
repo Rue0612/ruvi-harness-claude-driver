@@ -43,7 +43,7 @@ fn main() -> ExitCode {
             return ExitCode::from(EXIT_USAGE);
         }
     };
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(inbox::MAX_PENDING_RPC_FRAMES);
     inbox::spawn_daemon_reader(io::stdin(), tx.clone());
     server::Driver::new(options, io::stdout(), rx, tx).run();
     ExitCode::SUCCESS

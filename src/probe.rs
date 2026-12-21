@@ -59,7 +59,7 @@ pub fn run(options: &Options, cwd: &Path) -> Result<Capabilities, String> {
         let _ = child.kill();
         return Err("Claude Code started without pipes".into());
     };
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(inbox::MAX_PENDING_RPC_FRAMES);
     inbox::spawn_claude_reader(stdout, tx, PROBE_TURN);
     let request = json!({
         "type": "control_request",
@@ -72,6 +72,7 @@ pub fn run(options: &Options, cwd: &Path) -> Result<Capabilities, String> {
     let answer = sent
         .map_err(|err| format!("could not talk to Claude Code: {err}"))
         .and_then(|()| wait_for_answer(&rx));
+    drop(rx);
     let _ = child.kill();
     let _ = child.wait();
     answer.and_then(|response| parse(&response))

@@ -36,9 +36,9 @@ Claude Code.*
 - **You approve tools:** in a build turn, every tool Claude Code would ask
   about becomes a `driver/request_permission` call to the harness, which asks
   you in Ruvi. No answer, or any answer but allow, means no.
-- **Plan turns are read-only:** a plan turn offers Claude Code only `Read`,
-  `Grep`, `Glob`, `WebFetch` and `WebSearch`, and stops the turn if Claude Code
-  reports any other tool.
+- **Plan turns are read-only:** a plan turn offers Claude Code only local
+  read-only tools (`Read`, `Grep` and `Glob`), and stops the turn if Claude
+  Code reports any other tool.
 - **Repository files can't widen access:** Claude Code reads only your user
   settings (`--setting-sources user`) and no MCP servers
   (`--strict-mcp-config`), so a `.claude/` folder or `.mcp.json` in the

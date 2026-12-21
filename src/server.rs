@@ -3,12 +3,12 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, SyncSender};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::claude_cmd::{Mode, SessionFlag, TurnSpec};
+use crate::claude_cmd::{self, Mode, SessionFlag, TurnSpec};
 use crate::cost::CostMeter;
 use crate::inbox::Input;
 use crate::options::Options;
@@ -71,14 +71,19 @@ pub struct Driver<W: Write> {
     options: Options,
     out: Outbox<W>,
     inbox: Receiver<Input>,
-    inbox_tx: Sender<Input>,
+    inbox_tx: SyncSender<Input>,
     sessions: HashMap<String, Session>,
 }
 
 impl<W: Write> Driver<W> {
     /// Creates a driver writing to `out` and reading from `inbox`, whose
     /// sender the daemon reader thread already holds a clone of.
-    pub fn new(options: Options, out: W, inbox: Receiver<Input>, inbox_tx: Sender<Input>) -> Self {
+    pub fn new(
+        options: Options,
+        out: W,
+        inbox: Receiver<Input>,
+        inbox_tx: SyncSender<Input>,
+    ) -> Self {
         Self {
             options,
             out: Outbox::new(out),
@@ -179,6 +184,14 @@ impl<W: Write> Driver<W> {
                 format!("cwd {} is not a directory", params.cwd.display()),
             ));
         }
+        if let Some(model) = params.model.as_deref()
+            && !claude_cmd::valid_model_name(model)
+        {
+            return Err((
+                codes::INVALID_PARAMS,
+                "model must be a valid model identifier".into(),
+            ));
+        }
         let (id, started) = match params.resume_session_id {
             Some(id) if session_id::is_uuid(&id) => (id, true),
             Some(_) => {
@@ -258,4 +271,59 @@ impl<W: Write> Driver<W> {
 
 fn parse<T: for<'de> Deserialize<'de>>(params: Value) -> Result<T, (i64, String)> {
     serde_json::from_value(params).map_err(|err| (codes::INVALID_PARAMS, err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+    use crate::inbox::MAX_PENDING_RPC_FRAMES;
+
+    fn test_driver() -> Driver<Vec<u8>> {
+        let (tx, rx) = mpsc::sync_channel(MAX_PENDING_RPC_FRAMES);
+        Driver::new(Options::default(), Vec::new(), rx, tx)
+    }
+
+    fn open_with_model(
+        driver: &mut Driver<Vec<u8>>,
+        model: Option<&str>,
+    ) -> Result<Value, (i64, String)> {
+        driver.session_open(SessionOpenParams {
+            cwd: std::env::temp_dir(),
+            model: model.map(str::to_owned),
+            resume_session_id: None,
+            capsule_context: None,
+        })
+    }
+
+    /// Invalid `--model` values (flag injection, empty string, whitespace,
+    /// control chars) are rejected at `session_open` with `INVALID_PARAMS`.
+    #[test]
+    fn session_open_rejects_invalid_model_names() {
+        let mut driver = test_driver();
+        for bad in [
+            "--dangerously-skip-permissions",
+            "-x",
+            "",
+            "sonnet --help",
+            "sonnet\n",
+            "sonnet\0",
+        ] {
+            let err = open_with_model(&mut driver, Some(bad));
+            assert!(
+                matches!(err, Err((codes::INVALID_PARAMS, _))),
+                "expected INVALID_PARAMS for model {bad:?}, got {err:?}",
+            );
+        }
+        assert!(driver.sessions.is_empty());
+    }
+
+    #[test]
+    fn session_open_accepts_valid_or_omitted_model() {
+        let mut driver = test_driver();
+        assert!(open_with_model(&mut driver, None).is_ok());
+        assert!(open_with_model(&mut driver, Some("claude-sonnet-4-5-20250929")).is_ok());
+        assert_eq!(driver.sessions.len(), 2);
+    }
 }

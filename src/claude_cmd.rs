@@ -30,9 +30,13 @@ const BASE_ARGS: &[&str] = &[
 /// request on stdout.
 const PERMISSION_PROMPT_ARGS: &[&str] = &["--permission-prompt-tool", "stdio"];
 
-/// Read-only tools offered in `plan` mode. Anything else is left out of the
-/// tool schema, and [`plan_tools_ok`] checks Claude Code's own report.
-pub const PLAN_TOOLS: &[&str] = &["Read", "Grep", "Glob", "WebFetch", "WebSearch"];
+/// Local read-only tools offered in `plan` mode. Network tools (`WebFetch`,
+/// `WebSearch`) and mutating tools are left out of the tool schema, and
+/// [`plan_tools_ok`] checks Claude Code's own report.
+pub const PLAN_TOOLS: &[&str] = &["Read", "Grep", "Glob"];
+
+/// Maximum byte length accepted for a `--model` identifier.
+pub const MAX_MODEL_NAME_BYTES: usize = 128;
 
 /// Turns off Claude Code's telemetry, error reporting and update checks, so
 /// the only egress host it needs is the model API.
@@ -67,6 +71,21 @@ pub struct TurnSpec<'a> {
     pub mode: Mode,
 }
 
+/// Whether `model` is a safe identifier for Claude Code's `--model` flag.
+///
+/// Rejects empty values, values longer than [`MAX_MODEL_NAME_BYTES`], leading
+/// `-` (CLI flag injection), whitespace, control characters, and anything
+/// outside ASCII alphanumerics plus `-`, `_`, `.`, `:`, and `/`.
+#[must_use]
+pub fn valid_model_name(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= MAX_MODEL_NAME_BYTES
+        && !model.starts_with('-')
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/'))
+}
+
 /// Arguments for the capability probe (`initialize` control request only).
 #[must_use]
 pub fn probe_args() -> Vec<OsString> {
@@ -83,7 +102,7 @@ pub fn turn_args(options: &Options, spec: &TurnSpec<'_>) -> Vec<OsString> {
         SessionFlag::Resume(id) => ("--resume", id),
     };
     args.extend([OsString::from(flag), OsString::from(id)]);
-    if let Some(model) = spec.model {
+    if let Some(model) = spec.model.filter(|m| valid_model_name(m)) {
         args.extend([OsString::from("--model"), OsString::from(model)]);
     }
     match spec.mode {
@@ -176,11 +195,19 @@ mod tests {
         };
         let args = strings(&turn_args(&options, &spec));
         assert!(window(&args, ["--resume", "id-1"]));
-        assert!(window(
-            &args,
-            ["--tools", "Read,Grep,Glob,WebFetch,WebSearch"]
-        ));
+        assert!(window(&args, ["--tools", "Read,Grep,Glob"]));
         assert!(window(&args, ["--permission-mode", "default"]));
+    }
+
+    /// Network tools are excluded from Plan mode so a plan turn cannot
+    /// exfiltrate repository contents over HTTP.
+    #[test]
+    fn plan_tools_exclude_network_tools() {
+        assert_eq!(PLAN_TOOLS, ["Read", "Grep", "Glob"].as_slice());
+        assert!(!PLAN_TOOLS.contains(&"WebFetch"));
+        assert!(!PLAN_TOOLS.contains(&"WebSearch"));
+        assert!(!plan_tools_ok(&["Read".into(), "WebFetch".into()]));
+        assert!(!plan_tools_ok(&["Read".into(), "WebSearch".into()]));
     }
 
     /// No turn may skip the harness's permission prompts.
@@ -189,7 +216,7 @@ mod tests {
         for mode in [Mode::Plan, Mode::Build] {
             let spec = TurnSpec {
                 session: SessionFlag::Create("x"),
-                model: None,
+                model: Some("--dangerously-skip-permissions"),
                 mode,
             };
             let args = strings(&turn_args(&Options::default(), &spec));
@@ -198,6 +225,7 @@ mod tests {
                     .iter()
                     .any(|a| a.contains("bypass") || a.contains("skip-permissions"))
             );
+            assert!(!args.contains(&"--model".to_owned()));
         }
     }
 
@@ -205,5 +233,41 @@ mod tests {
     fn plan_check_rejects_any_unlisted_tool() {
         assert!(plan_tools_ok(&["Read".into(), "Glob".into()]));
         assert!(!plan_tools_ok(&["Read".into(), "Bash".into()]));
+    }
+
+    /// Valid model aliases and provider-qualified identifiers are accepted;
+    /// flags, empty strings, oversized names, whitespace, and control bytes
+    /// are rejected.
+    #[test]
+    fn validates_model_names_against_flag_injection() {
+        let max_len = "a".repeat(MAX_MODEL_NAME_BYTES);
+        let too_long = "a".repeat(MAX_MODEL_NAME_BYTES + 1);
+        for ok in [
+            "default",
+            "sonnet",
+            "opus",
+            "claude-sonnet-4-5-20250929",
+            "us.anthropic.claude-3-7-sonnet-20250219-v1:0",
+            "anthropic/claude_opus.4",
+            max_len.as_str(),
+        ] {
+            assert!(valid_model_name(ok), "expected valid model: {ok}");
+        }
+        for bad in [
+            "",
+            "-",
+            "-x",
+            "--dangerously-skip-permissions",
+            "--model=opus",
+            "opus --dangerously-skip-permissions",
+            "opus\n",
+            "opus\0",
+            "opus\t",
+            "opus;sh",
+            "opüs",
+            too_long.as_str(),
+        ] {
+            assert!(!valid_model_name(bad), "expected rejected model: {bad:?}");
+        }
     }
 }

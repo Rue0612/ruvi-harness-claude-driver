@@ -110,7 +110,9 @@ fn plan_turn_stops_when_write_tools_appear() {
             .unwrap()
             .contains("Bash")
     );
-    assert!(daemon.claude_runs()[0].contains("--tools Read,Grep,Glob,WebFetch,WebSearch"));
+    assert!(daemon.claude_runs()[0].contains("--tools Read,Grep,Glob"));
+    assert!(!daemon.claude_runs()[0].contains("WebFetch"));
+    assert!(!daemon.claude_runs()[0].contains("WebSearch"));
     assert!(daemon.close().success());
 }
 
@@ -182,6 +184,11 @@ fn bad_requests_get_errors() {
     let id = daemon.request(
         "driver/session_open",
         &json!({ "taskId": "t", "cwd": daemon.dir, "resumeSessionId": "--evil" }),
+    );
+    assert_eq!(daemon.until_response(&id).1["error"]["code"], -32602);
+    let id = daemon.request(
+        "driver/session_open",
+        &json!({ "taskId": "t", "cwd": daemon.dir, "model": "--dangerously-skip-permissions" }),
     );
     assert_eq!(daemon.until_response(&id).1["error"]["code"], -32602);
     daemon.notify("driver/shutdown", &Value::Null);
