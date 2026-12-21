@@ -12,7 +12,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -54,7 +54,7 @@ pub struct TurnCtx<'a, W: Write> {
     /// The driver's single input queue.
     pub inbox: &'a Receiver<Input>,
     /// Sender for the Claude Code reader thread.
-    pub inbox_tx: &'a Sender<Input>,
+    pub inbox_tx: &'a SyncSender<Input>,
     /// What this session has already reported as spent.
     pub cost: &'a mut CostMeter,
 }
