@@ -37,8 +37,16 @@ Claude Code.*
   about becomes a `driver/request_permission` call to the harness, which asks
   you in Ruvi. No answer, or any answer but allow, means no.
 - **Plan turns are read-only:** a plan turn offers Claude Code only local
-  read-only tools (`Read`, `Grep` and `Glob`), and stops the turn if Claude
-  Code reports any other tool.
+  read-only tools (`PLAN_TOOLS`: `Read`, `Grep` and `Glob` — excluding network
+  tools such as `WebFetch`/`WebSearch` and all mutating tools), and stops the
+  turn if Claude Code reports any other tool in `system/init`.
+- **Input validation and bounded buffering:** `--model` identifiers are
+  validated at `driver/session_open` and before spawning `claude` (non-empty,
+  at most 128 bytes, no leading `-` to prevent CLI flag injection, and only
+  ASCII alphanumerics plus `-`, `_`, `.`, `:`, `/`). Incoming stdio frames are
+  size-capped (`4 MiB` from `ruvi-harnessd`, `16 MiB` from Claude Code) and
+  queued through bounded `sync_channel(64)` inboxes (`MAX_PENDING_RPC_FRAMES`)
+  so backpressure pauses reader threads instead of growing memory unboundedly.
 - **Repository files can't widen access:** Claude Code reads only your user
   settings (`--setting-sources user`) and no MCP servers
   (`--strict-mcp-config`), so a `.claude/` folder or `.mcp.json` in the
@@ -122,11 +130,13 @@ There is no option to skip permission prompts.
 
 - `driver/initialize` starts `claude` once, without a prompt, to read its
   version and model list. This needs no login.
-- `driver/session_open` makes a new session id, or checks the one to resume.
+- `driver/session_open` makes a new session id (or checks that a resumed
+  session id is a valid UUID) and validates any requested `--model` identifier.
 - Each `driver/prompt` starts one `claude -p` process: the first turn of a
   session with `--session-id`, later turns with `--resume`. The capsule
   context, if any, goes before the first prompt.
-- Text, tool calls and usage stream back as `driver/event` notifications, then
+- Text, tool calls and usage stream back as `driver/event` notifications over
+  bounded stdio readers and a `MAX_PENDING_RPC_FRAMES = 64` channel, then
   `completed` with Claude Code's stop reason.
 - A `usage` event carries the tokens and cost of its turn only. Claude Code
   2.1.277 and later report the cost of a resumed session as a running total,
@@ -140,17 +150,41 @@ There is no option to skip permission prompts.
 - `driver/fork` is not supported (`supportsFork` is false).
 - Logs go to stderr only, which the harness keeps in the agent's log.
 
-## Platforms
+## Platforms & Release Profile
 
-Releases ship executables for Linux (x86_64 and aarch64, static) and macOS
+Releases ship executables for Linux (x86_64 and aarch64, static musl) and macOS
 (Apple silicon and Intel), the platforms where Claude Code's native installer
 and ruvi-harness both run.
+
+The crate depends only on `serde` and `serde_json` (11 locked external crates,
+0 duplicates). `[profile.release]` in [`Cargo.toml`](./Cargo.toml) tunes for
+small binaries:
+
+```toml
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+opt-level = "z"
+```
+
+- **Why `panic = "abort"` is safe here:** the driver is a short-lived,
+  single-session sidecar process managed by `ruvi-harnessd` inside Zone A, and
+  `src/` contains **zero production `impl Drop` sites**. When the process
+  exits, the OS closes its stdio pipes and reaps its resources while
+  `ruvi-harnessd` handles sandbox teardown. Revisit `panic = "abort"` if a
+  future change adds a production `impl Drop` that must run on panic.
+- **Why `opt-level = "z"` and `lto = "fat"`:** the driver is purely I/O-bound
+  around JSON-RPC framing and spawning `claude -p`, so optimizing for binary
+  size trims release executables without measurable latency impact.
 
 ## Development
 
 ```sh
-cargo fmt --check
+cargo fmt --all --check
 cargo clippy --all-targets --locked -- -D warnings
+RUSTDOCFLAGS=-D\ warnings cargo doc --no-deps --locked --document-private-items
 cargo test --locked
 cargo deny --locked check
 ```

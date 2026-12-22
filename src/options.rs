@@ -1,7 +1,7 @@
 //! Command-line options.
 //!
-//! The daemon starts the driver with the `command` array of its backend entry
-//! in `~/.config/ruvi/config.toml`, so these flags are where the driver's
+//! The daemon starts the driver with the `args` or `command` array of its agent
+//! entry in `~/.config/ruvi/config.toml`, so these flags are where the driver's
 //! settings live. Every flag has a documented default (README, `--help`).
 
 use std::ffi::OsString;
@@ -19,7 +19,7 @@ pub const USAGE: &str = "\
 ruvi-harness-claude-driver: runs the unmodified Claude Code CLI headless for ruvi-harnessd.
 
 Speaks the ruvi-harness-driver v1 protocol on stdin/stdout. Started by ruvi-harnessd
-from [plugin.config.backends.<id>] command in ~/.config/ruvi/config.toml.
+from [plugin.ruvi-harness.config.agents.<id>] in ~/.config/ruvi/config.toml.
 
 Options:
   --claude <path>                  Claude Code executable (default: claude, from PATH)
