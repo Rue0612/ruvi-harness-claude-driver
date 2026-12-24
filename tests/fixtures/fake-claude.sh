@@ -27,16 +27,16 @@ case "$first" in
     printf '{"type":"system","subtype":"init","session_id":"%s","tools":["Read"],"claude_code_version":"2.1.346"}\n' "$session"
     printf '{"type":"result","subtype":"success","is_error":false,"result":"done","terminal_reason":"completed","total_cost_usd":%d.%02d,"usage":{"input_tokens":3,"output_tokens":4}}\n' $((cents / 100)) $((cents % 100)) ;;
   *'"subtype":"initialize"'*)
-    printf '{"type":"control_response","response":{"subtype":"success","request_id":"ruvi-probe","response":{"claude_code_version":"9.9.9","models":[{"value":"sonnet","displayName":"Sonnet"}]}}}\n'
+    printf '{"type":"control_response","response":{"subtype":"success","request_id":"ruvi-probe","response":{"claude_code_version":"%s","models":[{"value":"sonnet","displayName":"Sonnet"}]}}}\n' "${FAKE_CLAUDE_VERSION-9.9.9}"
     cat > /dev/null
     exit 0 ;;
   *SCENARIO:text*)
-    init '"Read","Bash"'
+    init '"Read","Edit","EndConversation","mcp__ruvi-harness__shell"'
     printf '{"type":"assistant","message":{"content":[{"type":"text","text":"hello"},{"type":"tool_use","name":"Read","input":{"file_path":"src/main.rs"}}]}}\n'
     result false done completed "" ;;
   *SCENARIO:permission*)
-    init '"Bash"'
-    printf '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"cargo test"},"tool_use_id":"tu-1"}}\n'
+    init '"Edit"'
+    printf '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"src/main.rs"},"tool_use_id":"tu-1"}}\n'
     IFS= read -r answer
     case "$answer" in
       *'"behavior":"allow"'*) text=allowed ;;
@@ -44,8 +44,21 @@ case "$first" in
     esac
     printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$text"
     result false "$text" completed "" ;;
-  *SCENARIO:plan-escape*)
+  *SCENARIO:extra-tool*)
     init '"Read","Bash"'
+    sleep 30 ;;
+  *SCENARIO:other-server*)
+    init '"Read","mcp__other__run"'
+    sleep 30 ;;
+  *SCENARIO:no-tool-list*)
+    printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
+    sleep 30 ;;
+  *SCENARIO:late-tool*)
+    init '"Read"'
+    printf '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"tu-1"}}\n'
+    sleep 30 ;;
+  *SCENARIO:no-init*)
+    printf '{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}\n'
     sleep 30 ;;
   *SCENARIO:cancel*)
     init '"Read"'

@@ -28,9 +28,19 @@ fn fake_claude() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-claude.sh")
 }
 
+/// The MCP server `ruvi-harnessd` names in `driver/session_open`.
+pub fn harness_server() -> Value {
+    json!({ "args": ["mcp-bridge"], "command": "/opt/ruvi-harnessd", "name": "ruvi-harness" })
+}
+
 impl Daemon {
     /// Starts the driver with the fake Claude Code and extra `args`.
     pub fn start(name: &str, args: &[&str]) -> Self {
+        Self::start_with_env(name, args, &[])
+    }
+
+    /// Like [`Self::start`], with extra environment variables.
+    pub fn start_with_env(name: &str, args: &[&str], env: &[(&str, &str)]) -> Self {
         let dir =
             std::env::temp_dir().join(format!("ruvi-claude-driver-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -42,6 +52,7 @@ impl Daemon {
             .args(args)
             .current_dir(&dir)
             .env("FAKE_CLAUDE_LOG", &claude_log)
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -116,7 +127,7 @@ impl Daemon {
     pub fn open_session(&mut self) -> String {
         let id = self.request(
             "driver/session_open",
-            &json!({ "taskId": "t1", "cwd": self.dir }),
+            &json!({ "taskId": "t1", "cwd": self.dir, "mcp_servers": [harness_server()] }),
         );
         let (_, response) = self.until_response(&id);
         response["result"]["sessionId"]

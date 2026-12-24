@@ -30,3 +30,6 @@ tool_paths = ["~/.local/share/claude"]
 # Claude Code's own login, mounted read-only in the agent's home. API-key
 # users set `home_files = []` and an `inject` entry instead.
 home_files = [{ source = "~/.claude/.credentials.json", target = ".claude/.credentials.json" }]
+# The agent's home is read-only except here: Claude Code keeps its
+# conversations in this directory, and each turn continues the last one.
+home_writable = [".claude/projects"]

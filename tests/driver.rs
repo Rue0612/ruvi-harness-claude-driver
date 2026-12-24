@@ -79,8 +79,8 @@ fn permission_prompts_ask_the_daemon_and_fail_closed() {
         let id = prompt(&mut daemon, &session, "SCENARIO:permission", "build");
         let ask = daemon.next();
         assert_eq!(ask["method"], "driver/request_permission");
-        assert_eq!(ask["params"]["tool"], "Bash");
-        assert_eq!(ask["params"]["summary"], "cargo test");
+        assert_eq!(ask["params"]["tool"], "Edit");
+        assert_eq!(ask["params"]["summary"], "src/main.rs");
         assert_eq!(ask["params"]["sessionId"], session.as_str());
         let mut reply = json!({ "jsonrpc": "2.0", "id": ask["id"] });
         reply
@@ -95,25 +95,68 @@ fn permission_prompts_ask_the_daemon_and_fail_closed() {
     assert!(daemon.close().success());
 }
 
-/// A plan turn offers only read-only tools, and is stopped if Claude Code
-/// reports any other tool.
+/// Each turn offers a closed list of tools, without a shell or web tools, and
+/// is stopped if Claude Code reports or uses anything else.
 #[test]
-fn plan_turn_stops_when_write_tools_appear() {
-    let mut daemon = Daemon::start("plan", &[]);
+fn a_turn_stops_when_a_tool_outside_the_list_appears() {
+    let mut daemon = Daemon::start("closed-list", &[]);
     let session = daemon.open_session();
-    let id = prompt(&mut daemon, &session, "SCENARIO:plan-escape", "plan");
-    let (_, response) = daemon.until_response(&id);
-    assert_eq!(response["error"]["code"], -32000);
+    for mode in ["plan", "build"] {
+        for (scenario, named) in [
+            ("extra-tool", "Bash"),
+            ("other-server", "mcp__other__run"),
+            ("no-tool-list", "did not say"),
+            ("late-tool", "Bash"),
+            ("no-init", "did not say"),
+        ] {
+            let text = format!("SCENARIO:{scenario}");
+            let id = prompt(&mut daemon, &session, &text, mode);
+            let (events, response) = daemon.until_response(&id);
+            assert_eq!(events, Vec::<Value>::new(), "{mode} {scenario}");
+            assert_eq!(response["error"]["code"], -32000, "{mode} {scenario}");
+            let message = response["error"]["message"].as_str().unwrap();
+            assert!(message.contains(named), "{mode} {scenario}: {message}");
+        }
+    }
+    let runs = daemon.claude_runs();
+    assert!(runs[0].contains("--tools Read,Grep,Glob --"), "{}", runs[0]);
+    let build = runs.last().unwrap();
     assert!(
-        response["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("Bash")
+        build.contains("--tools Read,Grep,Glob,Edit,Write,NotebookEdit --"),
+        "{build}"
     );
-    assert!(daemon.claude_runs()[0].contains("--tools Read,Grep,Glob"));
-    assert!(!daemon.claude_runs()[0].contains("WebFetch"));
-    assert!(!daemon.claude_runs()[0].contains("WebSearch"));
     assert!(daemon.close().success());
+}
+
+/// Claude Code gets the harness's MCP server from `driver/session_open`, and
+/// does not ask about its tools: the harness asks for itself.
+#[test]
+fn the_harness_server_reaches_claude_code() {
+    let mut daemon = Daemon::start("mcp", &[]);
+    let session = daemon.open_session();
+    let id = prompt(&mut daemon, &session, "SCENARIO:text", "build");
+    daemon.until_response(&id);
+    let run = &daemon.claude_runs()[0];
+    let config = r#"--mcp-config {"mcpServers":{"ruvi-harness":{"args":["mcp-bridge"],"command":"/opt/ruvi-harnessd","type":"stdio"}}}"#;
+    assert!(run.contains(config), "{run}");
+    assert!(run.contains("--strict-mcp-config"), "{run}");
+    assert!(run.contains("--allowedTools mcp__ruvi-harness"), "{run}");
+    assert!(daemon.close().success());
+}
+
+/// The driver starts neither with an old release nor with one that does not
+/// say its version.
+#[test]
+fn initialize_refuses_an_old_claude_code() {
+    for version in ["2.1.294", "1.9.999", ""] {
+        let env = [("FAKE_CLAUDE_VERSION", version)];
+        let mut daemon = Daemon::start_with_env("old", &[], &env);
+        let id = daemon.request("driver/initialize", &json!({ "protocolVersion": 1 }));
+        let (_, response) = daemon.until_response(&id);
+        let message = response["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("2.1.295"), "{version}: {response}");
+        assert!(daemon.close().success());
+    }
 }
 
 /// `driver/cancel` interrupts Claude Code and the turn ends as cancelled.
@@ -191,6 +234,21 @@ fn bad_requests_get_errors() {
         &json!({ "taskId": "t", "cwd": daemon.dir, "model": "--dangerously-skip-permissions" }),
     );
     assert_eq!(daemon.until_response(&id).1["error"]["code"], -32602);
+    for (key, value) in [
+        ("name", "evil,Bash"),
+        ("name", "a__b"),
+        ("name", ""),
+        ("command", "ruvi-harnessd"),
+    ] {
+        let mut server = support::harness_server();
+        server[key] = json!(value);
+        let id = daemon.request(
+            "driver/session_open",
+            &json!({ "taskId": "t", "cwd": daemon.dir, "mcp_servers": [server] }),
+        );
+        let (_, response) = daemon.until_response(&id);
+        assert_eq!(response["error"]["code"], -32602, "{key}={value}");
+    }
     daemon.notify("driver/shutdown", &Value::Null);
     assert!(daemon.close().success());
 }

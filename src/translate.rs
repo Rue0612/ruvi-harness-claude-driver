@@ -51,8 +51,8 @@ pub enum Output {
     Init {
         /// Session id Claude Code is writing to.
         session_id: String,
-        /// Tools offered to the model.
-        tools: Vec<String>,
+        /// Tools offered to the model, when reported.
+        tools: Option<Vec<String>>,
         /// Claude Code's release, when reported.
         version: Option<String>,
     },
@@ -95,15 +95,11 @@ pub fn translate(message: &Value, provider_id: &str) -> Output {
     match str_at(message, "type") {
         Some("system") if str_at(message, "subtype") == Some("init") => Output::Init {
             session_id: str_at(message, "session_id").unwrap_or_default().to_owned(),
-            tools: message["tools"]
-                .as_array()
-                .map(|list| {
-                    list.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default(),
+            tools: message["tools"].as_array().and_then(|list| {
+                list.iter()
+                    .map(|tool| tool.as_str().map(str::to_owned))
+                    .collect()
+            }),
             version: str_at(message, "claude_code_version").map(str::to_owned),
         },
         Some("assistant") => Output::Events(assistant_events(&message["message"]["content"])),
