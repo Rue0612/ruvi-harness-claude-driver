@@ -30,6 +30,7 @@ const HARNESS_TOOLS_WITHOUT_EDITS: &[&str] = &[
     "shell",
     "verify",
     "lsp_diagnostics",
+    "chat_read",
     "read_slice",
     "read_symbol",
     "repo_map",
@@ -219,6 +220,7 @@ mod tests {
             (Mode::Plan, BuildPermissionMode::AcceptEdits),
         ] {
             let rules = unasked(&harness(), mode, build);
+            assert!(rules.contains("__chat_read"), "{rules}");
             let rules: Vec<&str> = rules.split(',').collect();
             assert!(rules.contains(&"mcp__ruvi-harness__shell"));
             assert!(!rules.contains(&"mcp__ruvi-harness"));
