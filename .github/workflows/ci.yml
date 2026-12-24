@@ -69,13 +69,25 @@ jobs:
         run: cargo doc --no-deps --locked --document-private-items
 
   test:
-    name: Tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: Tests (ubuntu-24.04)
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test
+        run: cargo test --locked
+
+  test-macos:
+    name: Tests (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -171,10 +183,12 @@ jobs:
   ci-success:
     name: CI success
     if: always()
-    needs: [fmt, lint, test, msrv, deny, build, file-size]
+    needs: [fmt, lint, test, test-macos, msrv, deny, build, file-size]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Fail if any job did not succeed
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
-        run: exit 1
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -e '[to_entries[] | .value.result] | all(. == "success")' <<< "$NEEDS"
