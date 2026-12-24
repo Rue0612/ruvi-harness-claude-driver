@@ -1,0 +1,47 @@
+# macOS portability test suite.
+#
+# Kept out of ci.yml because GitHub's hosted macOS arm64 runner pool
+# frequently fails to acquire a runner within its 15-minute queue limit
+# ("The job was not acquired by Runner of type hosted"), which fails the
+# whole workflow run even when no code is broken (and cannot be caught by
+# `continue-on-error`).
+#
+# Running daily at 06:00 UTC (off-peak) plus on demand keeps macOS test
+# coverage active without poisoning `main` CI or releases.
+
+name: macOS Tests
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+
+jobs:
+  test-macos:
+    name: Tests (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test
+        run: cargo test --locked
