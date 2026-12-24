@@ -13,6 +13,7 @@ use crate::cost::CostMeter;
 use crate::inbox::Input;
 use crate::options::Options;
 use crate::rpc::{self, DecodeError, Incoming, Line, Outbox, codes};
+use crate::tools::McpServer;
 use crate::turn::{self, TurnCtx, TurnEnd, TurnRequest};
 use crate::{probe, protocol, session_id};
 
@@ -24,6 +25,8 @@ struct Session {
     started: bool,
     /// `TaskCapsule` text to put before the first prompt.
     capsule_context: Option<String>,
+    /// The harness's MCP servers.
+    servers: Vec<McpServer>,
     cost: CostMeter,
 }
 
@@ -43,6 +46,9 @@ struct SessionOpenParams {
     resume_session_id: Option<String>,
     #[serde(default)]
     capsule_context: Option<String>,
+    /// The daemon writes this one in snake case.
+    #[serde(default, rename = "mcp_servers")]
+    servers: Vec<McpServer>,
 }
 
 #[derive(Deserialize)]
@@ -165,9 +171,10 @@ impl<W: Write> Driver<W> {
         }
         let cwd = std::env::current_dir().map_err(|err| (codes::CLAUDE_ERROR, err.to_string()))?;
         let caps = probe::run(&self.options, &cwd).map_err(|err| (codes::CLAUDE_ERROR, err))?;
-        if let Some(version) = &caps.version {
-            eprintln!("ruvi-harness-claude-driver: using Claude Code {version}");
-        }
+        eprintln!(
+            "ruvi-harness-claude-driver: using Claude Code {}",
+            caps.version
+        );
         Ok(json!({
             "protocolVersion": protocol::PROTOCOL_VERSION,
             "models": caps.models,
@@ -192,6 +199,12 @@ impl<W: Write> Driver<W> {
                 "model must be a valid model identifier".into(),
             ));
         }
+        if !params.servers.iter().all(McpServer::is_valid) {
+            return Err((
+                codes::INVALID_PARAMS,
+                "an MCP server needs a plain name and an absolute command".into(),
+            ));
+        }
         let (id, started) = match params.resume_session_id {
             Some(id) if session_id::is_uuid(&id) => (id, true),
             Some(_) => {
@@ -210,6 +223,7 @@ impl<W: Write> Driver<W> {
             model: params.model,
             started,
             capsule_context: params.capsule_context.filter(|c| !c.trim().is_empty()),
+            servers: params.servers,
             cost: CostMeter::default(),
         };
         self.sessions.insert(id.clone(), session);
@@ -239,6 +253,7 @@ impl<W: Write> Driver<W> {
                     PromptMode::Plan => Mode::Plan,
                     PromptMode::Build => Mode::Build,
                 },
+                servers: &session.servers,
             },
             prompt: &prompt,
         };
@@ -294,6 +309,7 @@ mod tests {
             model: model.map(str::to_owned),
             resume_session_id: None,
             capsule_context: None,
+            servers: Vec::new(),
         })
     }
 

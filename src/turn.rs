@@ -24,6 +24,7 @@ use crate::inbox::{self, Input};
 use crate::options::Options;
 use crate::protocol;
 use crate::rpc::{Line, Outbox};
+use crate::tools::{self, McpServer};
 use crate::translate::{self, Output, TurnResult};
 
 #[path = "turn_daemon.rs"]
@@ -104,6 +105,9 @@ struct Turn<'a, 'w, W: Write> {
     ctx: &'a mut TurnCtx<'w, W>,
     session_id: &'a str,
     mode: Mode,
+    servers: &'a [McpServer],
+    /// Claude Code reported its tools and all are on the list.
+    tools_checked: bool,
     id: u64,
     child: Child,
     stdin: Option<ChildStdin>,
@@ -141,6 +145,8 @@ pub fn run<W: Write>(ctx: &mut TurnCtx<'_, W>, request: &TurnRequest<'_>) -> Tur
         ctx,
         session_id: request.session_id,
         mode: request.spec.mode,
+        servers: request.spec.servers,
+        tools_checked: false,
         id,
         child,
         stdin: Some(stdin),
@@ -226,7 +232,15 @@ impl<W: Write> Turn<'_, '_, W> {
                 version,
             } => {
                 self.version = version;
-                self.on_init(&session_id, &tools);
+                self.on_init(&session_id, tools.as_deref());
+            }
+            Output::Events(_) | Output::PermissionRequest { .. } if !self.tools_checked => {
+                self.fail(tools::NOT_REPORTED.to_owned());
+            }
+            Output::PermissionRequest { tool, .. }
+                if !tools::is_allowed(&tool, self.mode, self.servers) =>
+            {
+                self.fail(tools::outside_the_list(&tool));
             }
             Output::Events(events) => events.iter().for_each(|e| self.emit(e)),
             Output::Quota(quota) => {
@@ -264,20 +278,23 @@ impl<W: Write> Turn<'_, '_, W> {
         }
     }
 
-    fn on_init(&mut self, session_id: &str, tools: &[String]) {
+    fn on_init(&mut self, session_id: &str, reported: Option<&[String]>) {
         if session_id != self.session_id {
             eprintln!(
                 "ruvi-harness-claude-driver: Claude Code reports session {session_id}, expected {}",
                 self.session_id
             );
         }
-        if self.mode == Mode::Plan && !claude_cmd::plan_tools_ok(tools) {
-            self.failure = Some(format!(
-                "stopped a plan turn: Claude Code offered tools outside the read-only set ({})",
-                tools.join(", ")
-            ));
-            self.stop_now();
+        match tools::check(reported, self.mode, self.servers) {
+            Ok(()) => self.tools_checked = true,
+            Err(reason) => self.fail(reason),
         }
+    }
+
+    /// Stops the turn at once and answers the prompt with `reason`.
+    fn fail(&mut self, reason: String) {
+        self.failure = Some(reason);
+        self.stop_now();
     }
 
     fn emit(&mut self, event: &AgentEvent) {

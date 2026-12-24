@@ -9,7 +9,8 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::options::Options;
+use crate::options::{BuildPermissionMode, Options};
+use crate::tools::{self, McpServer};
 
 /// Flags shared by every run.
 const BASE_ARGS: &[&str] = &[
@@ -22,7 +23,8 @@ const BASE_ARGS: &[&str] = &[
     // Only the user's own settings; never `project` or `local` from the worktree.
     "--setting-sources",
     "user",
-    // Only MCP servers given on the command line (none); never the worktree's `.mcp.json`.
+    // Only the harness's MCP server, given on the command line; never the
+    // worktree's `.mcp.json`.
     "--strict-mcp-config",
 ];
 
@@ -30,17 +32,21 @@ const BASE_ARGS: &[&str] = &[
 /// request on stdout.
 const PERMISSION_PROMPT_ARGS: &[&str] = &["--permission-prompt-tool", "stdio"];
 
-/// Local read-only tools offered in `plan` mode. Network tools (`WebFetch`,
-/// `WebSearch`) and mutating tools are left out of the tool schema, and
-/// [`plan_tools_ok`] checks Claude Code's own report.
-pub const PLAN_TOOLS: &[&str] = &["Read", "Grep", "Glob"];
-
 /// Maximum byte length accepted for a `--model` identifier.
 pub const MAX_MODEL_NAME_BYTES: usize = 128;
 
-/// Turns off Claude Code's telemetry, error reporting and update checks, so
-/// the only egress host it needs is the model API.
-const QUIET_ENV: (&str, &str) = ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+/// Environment of every run.
+const ENV: &[(&str, &str)] = &[
+    // No telemetry, error reporting or update checks, so the only egress host
+    // it needs is the model API.
+    ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+    // The harness's tools are listed up front: loading them on demand needs a
+    // tool that is not on the list.
+    ("ENABLE_TOOL_SEARCH", "false"),
+    // A harness tool may wait for the user. Claude Code would move the call
+    // to the background, end the turn and lose the answer.
+    ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0"),
+];
 
 /// How a turn attaches to Claude Code's session store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,9 +60,9 @@ pub enum SessionFlag<'a> {
 /// Whether a turn may change files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// Read-only: mutating tools are not offered.
+    /// Read-only: tools that edit files are not offered.
     Plan,
-    /// Full tool set; edits allowed as the build permission mode says.
+    /// Edits allowed as the build permission mode says.
     Build,
 }
 
@@ -69,6 +75,8 @@ pub struct TurnSpec<'a> {
     pub model: Option<&'a str>,
     /// Plan or build.
     pub mode: Mode,
+    /// The harness's MCP servers.
+    pub servers: &'a [McpServer],
 }
 
 /// Whether `model` is a safe identifier for Claude Code's `--model` flag.
@@ -105,24 +113,23 @@ pub fn turn_args(options: &Options, spec: &TurnSpec<'_>) -> Vec<OsString> {
     if let Some(model) = spec.model.filter(|m| valid_model_name(m)) {
         args.extend([OsString::from("--model"), OsString::from(model)]);
     }
-    match spec.mode {
-        Mode::Plan => {
-            args.extend([
-                OsString::from("--tools"),
-                OsString::from(PLAN_TOOLS.join(",")),
-            ]);
-            args.extend([
-                OsString::from("--permission-mode"),
-                OsString::from("default"),
-            ]);
-        }
-        Mode::Build => {
-            args.extend([
-                OsString::from("--permission-mode"),
-                OsString::from(options.build_permission_mode.as_flag()),
-            ]);
-        }
+    if !spec.servers.is_empty() {
+        let unasked = tools::unasked(spec.servers, spec.mode, options.build_permission_mode);
+        args.extend([
+            "--mcp-config".into(),
+            tools::mcp_config(spec.servers).into(),
+        ]);
+        args.extend(["--allowedTools".into(), unasked.into()]);
     }
+    args.extend([
+        "--tools".into(),
+        tools::built_in(spec.mode).join(",").into(),
+    ]);
+    let permission_mode = match spec.mode {
+        Mode::Plan => BuildPermissionMode::Default,
+        Mode::Build => options.build_permission_mode,
+    };
+    args.extend(["--permission-mode".into(), permission_mode.as_flag().into()]);
     args
 }
 
@@ -134,26 +141,16 @@ pub fn command(options: &Options, args: &[OsString], cwd: &Path) -> Command {
     let mut cmd = Command::new(&options.claude);
     cmd.args(args)
         .current_dir(cwd)
-        .env(QUIET_ENV.0, QUIET_ENV.1)
+        .envs(ENV.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
     cmd
 }
 
-/// Whether the tool list Claude Code reported in `system/init` stays inside
-/// [`PLAN_TOOLS`]. A `plan` turn that fails this check is stopped.
-#[must_use]
-pub fn plan_tools_ok(reported: &[String]) -> bool {
-    reported
-        .iter()
-        .all(|tool| PLAN_TOOLS.contains(&tool.as_str()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::options::BuildPermissionMode;
 
     fn strings(args: &[OsString]) -> Vec<String> {
         args.iter()
@@ -171,6 +168,7 @@ mod tests {
             session: SessionFlag::Create("id-1"),
             model: Some("opus"),
             mode: Mode::Build,
+            servers: &[],
         };
         let args = strings(&turn_args(&Options::default(), &spec));
         assert!(window(&args, ["--session-id", "id-1"]));
@@ -179,7 +177,10 @@ mod tests {
         assert!(window(&args, ["--permission-prompt-tool", "stdio"]));
         assert!(window(&args, ["--setting-sources", "user"]));
         assert!(args.contains(&"--strict-mcp-config".to_owned()));
-        assert!(!args.contains(&"--tools".to_owned()));
+        assert!(window(
+            &args,
+            ["--tools", "Read,Grep,Glob,Edit,Write,NotebookEdit"]
+        ));
     }
 
     #[test]
@@ -192,22 +193,12 @@ mod tests {
             session: SessionFlag::Resume("id-1"),
             model: None,
             mode: Mode::Plan,
+            servers: &[],
         };
         let args = strings(&turn_args(&options, &spec));
         assert!(window(&args, ["--resume", "id-1"]));
         assert!(window(&args, ["--tools", "Read,Grep,Glob"]));
         assert!(window(&args, ["--permission-mode", "default"]));
-    }
-
-    /// Network tools are excluded from Plan mode so a plan turn cannot
-    /// exfiltrate repository contents over HTTP.
-    #[test]
-    fn plan_tools_exclude_network_tools() {
-        assert_eq!(PLAN_TOOLS, ["Read", "Grep", "Glob"].as_slice());
-        assert!(!PLAN_TOOLS.contains(&"WebFetch"));
-        assert!(!PLAN_TOOLS.contains(&"WebSearch"));
-        assert!(!plan_tools_ok(&["Read".into(), "WebFetch".into()]));
-        assert!(!plan_tools_ok(&["Read".into(), "WebSearch".into()]));
     }
 
     /// No turn may skip the harness's permission prompts.
@@ -218,6 +209,7 @@ mod tests {
                 session: SessionFlag::Create("x"),
                 model: Some("--dangerously-skip-permissions"),
                 mode,
+                servers: &[],
             };
             let args = strings(&turn_args(&Options::default(), &spec));
             assert!(
@@ -227,12 +219,6 @@ mod tests {
             );
             assert!(!args.contains(&"--model".to_owned()));
         }
-    }
-
-    #[test]
-    fn plan_check_rejects_any_unlisted_tool() {
-        assert!(plan_tools_ok(&["Read".into(), "Glob".into()]));
-        assert!(!plan_tools_ok(&["Read".into(), "Bash".into()]));
     }
 
     /// Valid model aliases and provider-qualified identifiers are accepted;

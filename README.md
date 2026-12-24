@@ -16,13 +16,15 @@ Runs **Claude Code** as an agent in [ruvi-harness](https://github.com/Rue0612/ru
 - **The real Claude Code.** It runs your own `claude`, unmodified. No npm, no Node.
 - **Your login stays Claude Code's.** The driver and the harness never read, store or pass on your subscription token.
 - **You approve tools.** What Claude Code would ask about is asked in Ruvi. No answer means no, and no option skips the questions.
-- **Plan turns can't change anything.** They only have `Read`, `Grep` and `Glob`. If Claude Code reports any other tool, the turn stops.
+- **A closed list of tools.** Claude Code has no shell, web tools or subagents of its own. Build turns have `Read`, `Grep`, `Glob`, `Edit`, `Write` and `NotebookEdit`. If Claude Code reports any other tool, the turn stops.
+- **Commands run in the harness.** Claude Code uses the harness's tools, such as `shell`, which run with no network. The harness asks you before each `shell` command.
+- **Plan turns can't change anything.** They only have `Read`, `Grep`, `Glob` and the harness's tools, which refuse to edit in Plan mode.
 - **A repository can't give itself more access.** Its `.claude/` settings and `.mcp.json` are ignored.
 - **Real costs.** Each turn reports its own tokens and cost, so the harness can stop at your limit.
 
 ## Install
 
-1. Install Claude Code with its native installer, then run `claude` once to log in.
+1. Install Claude Code 2.1.295 or later with its native installer, then run `claude` once to log in.
 2. Set up [ruvi-harness](https://github.com/Rue0612/ruvi-harness#install) and list the agent in `~/.config/ruvi/config.toml`:
 
    ```toml
@@ -34,7 +36,7 @@ Runs **Claude Code** as an agent in [ruvi-harness](https://github.com/Rue0612/ru
 
 3. Run `ruvi --sync`, then `:Harness start claude`.
 
-The agent can reach only `api.anthropic.com`. It reads your Claude Code login, but can't change it, so if a turn fails with a login error, run `claude` once yourself. These defaults are in [`ruvi-sidecar.toml`](./ruvi-sidecar.toml), and a key you write in the agent's table replaces one.
+The agent can reach only `api.anthropic.com`. It reads your Claude Code login, but can't change it or its own settings, so if a turn fails with a login error, run `claude` once yourself. These defaults are in [`ruvi-sidecar.toml`](./ruvi-sidecar.toml), and a key you write in the agent's table replaces one.
 
 Releases have binaries for Linux and macOS, x86_64 and aarch64.
 
@@ -77,7 +79,7 @@ cargo deny --locked check
 ```
 
 - The tests use a fake `claude`, so they need no login and cost nothing.
-- **Your own build:** use `command` instead of `url` and `version`, and write `egress_hosts`, `tool_paths` and `home_files` yourself.
+- **Your own build:** use `command` instead of `url` and `version`, and write `egress_hosts`, `tool_paths`, `home_files` and `home_writable` yourself.
 - **Release:** bump `version` in `Cargo.toml`, merge, then push a signed tag like `v0.2.0`.
 - `panic = "abort"` is safe because nothing here needs `Drop` to run. Change it if that stops being true.
 

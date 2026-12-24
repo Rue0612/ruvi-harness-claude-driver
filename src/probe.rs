@@ -25,6 +25,10 @@ const PROBE_TURN: u64 = 0;
 /// Control request id used by the probe.
 const PROBE_REQUEST_ID: &str = "ruvi-probe";
 
+/// Oldest Claude Code the driver starts: from this one on, `--tools` also
+/// covers tools that load late.
+const MIN_VERSION: [u64; 3] = [2, 1, 295];
+
 /// A model from Claude Code's catalog, in the daemon's `ModelDescriptor` shape.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Model {
@@ -39,8 +43,8 @@ pub struct Model {
 /// What the probe learned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Capabilities {
-    /// Claude Code version, when reported.
-    pub version: Option<String>,
+    /// Claude Code version.
+    pub version: String,
     /// Model catalog.
     pub models: Vec<Model>,
 }
@@ -131,6 +135,14 @@ fn parse(response: &Value) -> Result<Capabilities, String> {
     let Some(list) = body["models"].as_array() else {
         return Err(too_old());
     };
+    let version = body["claude_code_version"].as_str().unwrap_or_default();
+    if !is_supported(version) {
+        let [major, minor, patch] = MIN_VERSION;
+        return Err(format!(
+            "Claude Code {major}.{minor}.{patch} or later is needed, and this one is \
+             `{version}` (update Claude Code)"
+        ));
+    }
     let models = list
         .iter()
         .filter_map(|m| {
@@ -144,9 +156,15 @@ fn parse(response: &Value) -> Result<Capabilities, String> {
         })
         .collect();
     Ok(Capabilities {
-        version: body["claude_code_version"].as_str().map(str::to_owned),
+        version: version.to_owned(),
         models,
     })
+}
+
+/// Whether `version` is a plain `x.y.z` from [`MIN_VERSION`] on.
+fn is_supported(version: &str) -> bool {
+    let parts: Option<Vec<u64>> = version.split('.').map(|part| part.parse().ok()).collect();
+    parts.is_some_and(|parts| parts.len() == MIN_VERSION.len() && parts[..] >= MIN_VERSION[..])
 }
 
 #[cfg(test)]
@@ -168,7 +186,7 @@ mod tests {
             }
         });
         let caps = parse(&response).unwrap();
-        assert_eq!(caps.version.as_deref(), Some("2.1.347"));
+        assert_eq!(caps.version, "2.1.347");
         assert_eq!(caps.models.len(), 2);
         assert_eq!(
             caps.models[1],
