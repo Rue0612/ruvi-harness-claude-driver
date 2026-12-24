@@ -1,0 +1,21 @@
+# Weekly grouped dependency updates.
+# Minor and patch bumps of each ecosystem land in one PR; major bumps get
+# their own PR because they usually need code changes.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      cargo:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
