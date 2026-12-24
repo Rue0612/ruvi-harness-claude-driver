@@ -68,14 +68,13 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --no-deps --locked --document-private-items
 
+  # macOS tests run separately in `.github/workflows/macos.yml` (daily
+  # off-peak + manual dispatch) so GitHub's hosted macOS arm64 runner capacity
+  # timeouts cannot fail `main` CI or block releases.
   test:
-    name: Tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: Tests (ubuntu-24.04)
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
