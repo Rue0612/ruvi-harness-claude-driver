@@ -34,7 +34,7 @@ Runs **Claude Code** as an agent in [ruvi-harness](https://github.com/Rue0612/ru
    version = "0.1"
    ```
 
-3. Run `ruvi --sync`, then `:Harness start claude`.
+3. Run `ruvi --sync`, then `:harness start claude`.
 
 The agent can reach only `api.anthropic.com`. It reads your Claude Code login, but can't change it or its own settings, so if a turn fails with a login error, run `claude` once yourself. These defaults are in [`ruvi-sidecar.toml`](./ruvi-sidecar.toml), and a key you write in the agent's table replaces one.
 
