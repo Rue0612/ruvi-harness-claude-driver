@@ -5,8 +5,9 @@
 //! answer carries the model catalog and version; a Claude Code that does not
 //! answer is too old for the stream-json control protocol the driver needs.
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::Path;
+use std::process::{Child, ExitStatus};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -17,9 +18,16 @@ use crate::claude_cmd;
 use crate::inbox::{self, Input};
 use crate::options::Options;
 use crate::rpc::Line;
+use crate::stderr_capture::{
+    STDERR_DRAIN_TIMEOUT, StderrCapture, format_unexpected_exit, spawn_error,
+};
 
 /// Longest wait for the probe's answer (the daemon allows 30 s per call).
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Grace period to reap the probe process after stdout closes.
+const REAP_GRACE: Duration = Duration::from_secs(2);
+/// Poll step while waiting for the probe process to exit.
+const REAP_POLL: Duration = Duration::from_millis(10);
 /// Reader tag for the probe's process (it has its own queue).
 const PROBE_TURN: u64 = 0;
 /// Control request id used by the probe.
@@ -49,20 +57,25 @@ pub struct Capabilities {
     pub models: Vec<Model>,
 }
 
+enum WaitError {
+    Timeout,
+    Closed,
+    Write(io::Error),
+}
+
 /// Runs the probe in `cwd`.
 pub fn run(options: &Options, cwd: &Path) -> Result<Capabilities, String> {
     let mut child = claude_cmd::command(options, &claude_cmd::probe_args(), cwd)
         .spawn()
-        .map_err(|err| {
-            format!(
-                "could not start Claude Code `{}`: {err}",
-                options.claude.to_string_lossy()
-            )
-        })?;
-    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        .map_err(|err| spawn_error(&options.claude, &err))?;
+    let (Some(mut stdin), Some(stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
         let _ = child.kill();
+        let _ = child.wait();
         return Err("Claude Code started without pipes".into());
     };
+    let stderr_capture = StderrCapture::spawn(stderr);
     let (tx, rx) = mpsc::sync_channel(inbox::MAX_PENDING_RPC_FRAMES);
     inbox::spawn_claude_reader(stdout, tx, PROBE_TURN);
     let request = json!({
@@ -73,24 +86,86 @@ pub fn run(options: &Options, cwd: &Path) -> Result<Capabilities, String> {
     let sent = writeln!(stdin, "{request}").and_then(|()| stdin.flush());
     // Closing stdin lets Claude Code exit after it answers.
     drop(stdin);
-    let answer = sent
-        .map_err(|err| format!("could not talk to Claude Code: {err}"))
-        .and_then(|()| wait_for_answer(&rx));
+    let outcome = match sent {
+        Ok(()) => wait_for_answer(&rx),
+        Err(err) => Err(WaitError::Write(err)),
+    };
     drop(rx);
-    let _ = child.kill();
-    let _ = child.wait();
-    answer.and_then(|response| parse(&response))
+    match outcome {
+        Ok(response) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            parse(&response)
+        }
+        Err(err) => Err(classify_wait_error(err, &mut child, stderr_capture)),
+    }
 }
 
-fn wait_for_answer(rx: &mpsc::Receiver<Input>) -> Result<Value, String> {
+fn classify_wait_error(err: WaitError, child: &mut Child, stderr_capture: StderrCapture) -> String {
+    match err {
+        WaitError::Timeout => {
+            let _ = child.kill();
+            let status = child.wait().ok();
+            let stderr = stderr_capture.finish(STDERR_DRAIN_TIMEOUT);
+            format_unexpected_exit(
+                "Claude Code did not answer the capability probe",
+                status,
+                &stderr,
+            )
+        }
+        WaitError::Closed => {
+            let status = reap_child(child);
+            let stderr = stderr_capture.finish(STDERR_DRAIN_TIMEOUT);
+            if status.is_some_and(|s| s.success()) {
+                too_old()
+            } else {
+                format_unexpected_exit(
+                    "Claude Code failed during the capability probe",
+                    status,
+                    &stderr,
+                )
+            }
+        }
+        WaitError::Write(io_err) => {
+            let status = reap_child(child);
+            let stderr = stderr_capture.finish(STDERR_DRAIN_TIMEOUT);
+            if status.is_some_and(|s| !s.success()) {
+                format_unexpected_exit(
+                    "Claude Code failed during the capability probe",
+                    status,
+                    &stderr,
+                )
+            } else {
+                format!("could not talk to Claude Code: {io_err}")
+            }
+        }
+    }
+}
+
+fn reap_child(child: &mut Child) -> Option<ExitStatus> {
+    let give_up = Instant::now() + REAP_GRACE;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {
+                if Instant::now() >= give_up {
+                    let _ = child.kill();
+                    return child.wait().ok();
+                }
+                std::thread::sleep(REAP_POLL);
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+fn wait_for_answer(rx: &mpsc::Receiver<Input>) -> Result<Value, WaitError> {
     let deadline = Instant::now() + PROBE_TIMEOUT;
     loop {
         let input = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(input) => input,
-            Err(RecvTimeoutError::Timeout) => {
-                return Err("Claude Code did not answer the capability probe".into());
-            }
-            Err(RecvTimeoutError::Disconnected) => return Err(too_old()),
+            Err(RecvTimeoutError::Timeout) => return Err(WaitError::Timeout),
+            Err(RecvTimeoutError::Disconnected) => return Err(WaitError::Closed),
         };
         match input {
             Input::Claude {
@@ -108,7 +183,7 @@ fn wait_for_answer(rx: &mpsc::Receiver<Input>) -> Result<Value, String> {
             }
             Input::Claude {
                 line: Line::Eof, ..
-            } => return Err(too_old()),
+            } => return Err(WaitError::Closed),
             Input::Claude {
                 line: Line::TooLarge,
                 ..
