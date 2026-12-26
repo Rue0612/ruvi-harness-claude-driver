@@ -15,6 +15,7 @@ mod protocol;
 mod rpc;
 mod server;
 mod session_id;
+mod stderr_capture;
 mod tools;
 mod translate;
 mod turn;

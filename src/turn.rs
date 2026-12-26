@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin};
+use std::process::{Child, ChildStdin, ExitStatus};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
@@ -24,6 +24,9 @@ use crate::inbox::{self, Input};
 use crate::options::Options;
 use crate::protocol;
 use crate::rpc::{Line, Outbox};
+use crate::stderr_capture::{
+    STDERR_DRAIN_TIMEOUT, StderrCapture, format_unexpected_exit, spawn_error,
+};
 use crate::tools::{self, McpServer};
 use crate::translate::{self, Output, TurnResult};
 
@@ -111,6 +114,8 @@ struct Turn<'a, 'w, W: Write> {
     id: u64,
     child: Child,
     stdin: Option<ChildStdin>,
+    stderr: Option<StderrCapture>,
+    exit_status: Option<ExitStatus>,
     pending: HashMap<String, Pending>,
     result: Option<TurnResult>,
     quota_sent: bool,
@@ -128,17 +133,16 @@ pub fn run<W: Write>(ctx: &mut TurnCtx<'_, W>, request: &TurnRequest<'_>) -> Tur
     let mut cmd = claude_cmd::command(ctx.options, &args, request.cwd);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
-        Err(err) => {
-            return TurnEnd::Failed(format!(
-                "could not start Claude Code `{}`: {err}",
-                ctx.options.claude.to_string_lossy()
-            ));
-        }
+        Err(err) => return TurnEnd::Failed(spawn_error(&ctx.options.claude, &err)),
     };
-    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+    let (Some(stdin), Some(stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
         let _ = child.kill();
+        let _ = child.wait();
         return TurnEnd::Failed("Claude Code started without pipes".into());
     };
+    let stderr = StderrCapture::spawn(stderr);
     let id = NEXT_TURN.fetch_add(1, Ordering::Relaxed);
     inbox::spawn_claude_reader(stdout, ctx.inbox_tx.clone(), id);
     let mut turn = Turn {
@@ -150,6 +154,8 @@ pub fn run<W: Write>(ctx: &mut TurnCtx<'_, W>, request: &TurnRequest<'_>) -> Tur
         id,
         child,
         stdin: Some(stdin),
+        stderr: Some(stderr),
+        exit_status: None,
         pending: HashMap::new(),
         result: None,
         quota_sent: false,
@@ -342,16 +348,26 @@ impl<W: Write> Turn<'_, '_, W> {
         let _ = self.child.kill();
     }
 
-    /// Waits for the process to exit, killing it after [`EXIT_GRACE`].
+    /// Waits for the process to exit, killing it after [`EXIT_GRACE`], and
+    /// records its exit status.
     fn reap(&mut self) {
         let give_up = Instant::now() + EXIT_GRACE;
-        while matches!(self.child.try_wait(), Ok(None)) {
-            if Instant::now() >= give_up {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
-                return;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => {
+                    self.exit_status = Some(status);
+                    return;
+                }
+                Ok(None) => {
+                    if Instant::now() >= give_up {
+                        let _ = self.child.kill();
+                        self.exit_status = self.child.wait().ok();
+                        return;
+                    }
+                    std::thread::sleep(EXIT_POLL);
+                }
+                Err(_) => return,
             }
-            std::thread::sleep(EXIT_POLL);
         }
     }
 
@@ -366,7 +382,16 @@ impl<W: Write> Turn<'_, '_, W> {
             if self.cancelled {
                 return self.complete(STOP_CANCELLED);
             }
-            return TurnEnd::Failed("Claude Code exited without finishing the turn".into());
+            let stderr = self
+                .stderr
+                .take()
+                .map(|capture| capture.finish(STDERR_DRAIN_TIMEOUT))
+                .unwrap_or_default();
+            return TurnEnd::Failed(format_unexpected_exit(
+                "Claude Code exited without finishing the turn",
+                self.exit_status,
+                &stderr,
+            ));
         };
         if !self.quota_sent
             && let Some(quota) =
