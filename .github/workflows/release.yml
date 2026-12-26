@@ -25,7 +25,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A fixed name: ci.yml, called below, sees this workflow's name in
+  # `github.workflow`. With the same group, GitHub cancels its CI job as a
+  # deadlock and the release never builds.
+  group: release-assets-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
