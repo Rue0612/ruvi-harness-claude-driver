@@ -204,12 +204,90 @@ fn claude_errors_answer_the_prompt() {
     assert_eq!(response["error"]["message"], "Claude Code: Not logged in");
     let id = prompt(&mut daemon, &session, "SCENARIO:crash", "build");
     let (_, response) = daemon.until_response(&id);
+    let crash_msg = response["error"]["message"].as_str().unwrap();
+    assert!(crash_msg.contains("without finishing"), "{crash_msg}");
+    assert!(crash_msg.contains("exit code 3"), "{crash_msg}");
+
+    let id = prompt(&mut daemon, &session, "SCENARIO:crash-stderr", "build");
+    let (_, response) = daemon.until_response(&id);
+    let stderr_msg = response["error"]["message"].as_str().unwrap();
+    assert!(stderr_msg.contains("exit code 42"), "{stderr_msg}");
     assert!(
-        response["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("without finishing")
+        stderr_msg.contains("network panic | unexpected EOF"),
+        "{stderr_msg}"
     );
+
+    let id = prompt(&mut daemon, &session, "SCENARIO:crash-signal", "build");
+    let (_, response) = daemon.until_response(&id);
+    let sig_msg = response["error"]["message"].as_str().unwrap();
+    assert!(sig_msg.contains("signal 9"), "{sig_msg}");
+    assert!(sig_msg.contains("about to be killed"), "{sig_msg}");
+    assert!(daemon.close().success());
+}
+
+/// A probe crash reports exit status and stderr (and still forwards stderr to
+/// the driver's stderr) instead of claiming Claude Code is too old, whereas a
+/// clean EOF without a control response still reports too old.
+#[test]
+fn probe_classifies_crash_vs_clean_eof_and_forwards_stderr() {
+    let stderr_log = std::env::temp_dir().join(format!(
+        "ruvi-claude-driver-probe-stderr-{}.log",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&stderr_log);
+    let fake =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-claude.sh");
+    let mut daemon = Daemon::start_with_claude(
+        "probe-crash",
+        &fake,
+        &[],
+        &[("FAKE_CLAUDE_PROBE", "crash")],
+        Some(&stderr_log),
+    );
+    let id = daemon.request("driver/initialize", &json!({ "protocolVersion": 1 }));
+    let (_, response) = daemon.until_response(&id);
+    let message = response["error"]["message"].as_str().unwrap();
+    assert!(message.contains("exit code 7"), "{message}");
+    assert!(message.contains("fatal: broken installation"), "{message}");
+    assert!(!message.contains("too old"), "{message}");
+    assert!(daemon.close().success());
+    let forwarded = std::fs::read_to_string(&stderr_log).unwrap();
+    assert!(
+        forwarded.contains("fatal: broken installation"),
+        "{forwarded}"
+    );
+    let _ = std::fs::remove_file(&stderr_log);
+
+    let mut eof_daemon = Daemon::start_with_env("probe-eof", &[], &[("FAKE_CLAUDE_PROBE", "eof")]);
+    let id = eof_daemon.request("driver/initialize", &json!({ "protocolVersion": 1 }));
+    let (_, response) = eof_daemon.until_response(&id);
+    let message = response["error"]["message"].as_str().unwrap();
+    assert!(message.contains("too old"), "{message}");
+    assert!(eof_daemon.close().success());
+}
+
+/// A missing `claude` binary produces actionable install/config guidance during
+/// both probe and turn execution rather than a raw OS spawn error.
+#[test]
+fn missing_claude_binary_gives_setup_guidance() {
+    let missing = std::path::Path::new("/nonexistent/ruvi-missing-claude");
+    let mut daemon = Daemon::start_with_claude("missing-bin", missing, &[], &[], None);
+    let id = daemon.request("driver/initialize", &json!({ "protocolVersion": 1 }));
+    let (_, response) = daemon.until_response(&id);
+    let probe_msg = response["error"]["message"].as_str().unwrap();
+    assert!(probe_msg.contains("install Claude Code"), "{probe_msg}");
+    assert!(probe_msg.contains("tool_paths"), "{probe_msg}");
+    assert!(probe_msg.contains("--claude"), "{probe_msg}");
+    assert!(!probe_msg.contains("os error"), "{probe_msg}");
+
+    let session = daemon.open_session();
+    let id = prompt(&mut daemon, &session, "hello", "build");
+    let (_, response) = daemon.until_response(&id);
+    let turn_msg = response["error"]["message"].as_str().unwrap();
+    assert!(turn_msg.contains("install Claude Code"), "{turn_msg}");
+    assert!(turn_msg.contains("tool_paths"), "{turn_msg}");
+    assert!(turn_msg.contains("--claude"), "{turn_msg}");
+    assert!(!turn_msg.contains("os error"), "{turn_msg}");
     assert!(daemon.close().success());
 }
 
