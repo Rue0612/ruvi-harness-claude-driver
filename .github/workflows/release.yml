@@ -5,8 +5,11 @@
 # for the user's platform and ruvi-harness starts it (ruvi ADRs 0012, 0025).
 #
 # On a tag the full CI runs first, so a tag never ships an unverified commit.
-# A pull request that touches the release setup builds every asset without
-# publishing anything, so the matrix is tested before a tag needs it.
+# The release is published as soon as the Linux builds pass. A single macOS job
+# builds both macOS architectures in parallel and attaches them via attach-macos
+# when available, regenerating SHA256SUMS over every asset. A pull request that
+# touches the release setup validates the Linux builds without requesting macOS
+# runners or publishing anything.
 
 name: Release
 
@@ -59,15 +62,6 @@ jobs:
             os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
             runs_here: true
-          - platform: aarch64-macos
-            os: macos-latest
-            target: aarch64-apple-darwin
-            runs_here: true
-          # Cross-compiled on the Apple silicon runner.
-          - platform: x86_64-macos
-            os: macos-latest
-            target: x86_64-apple-darwin
-            runs_here: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -99,6 +93,65 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  build-macos:
+    name: Build macOS
+    needs: ci
+    if: github.event_name != 'pull_request'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        run: |
+          rustup toolchain install --no-self-update
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-macos
+          save-if: false
+      - name: Build aarch64-macos
+        run: cargo build --release --locked --target aarch64-apple-darwin
+      - name: Build x86_64-macos
+        run: cargo build --release --locked --target x86_64-apple-darwin
+      - name: Smoke test (aarch64-macos)
+        run: |
+          ./target/aarch64-apple-darwin/release/ruvi-harness-claude-driver --version
+          ./target/aarch64-apple-darwin/release/ruvi-harness-claude-driver --help
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/aarch64-apple-darwin/release/ruvi-harness-claude-driver \
+            dist/ruvi-harness-claude-driver-aarch64-macos
+          cp target/x86_64-apple-darwin/release/ruvi-harness-claude-driver \
+            dist/ruvi-harness-claude-driver-x86_64-macos
+      - name: Match macOS assets to ruvi-sidecar.toml
+        run: |
+          python3 - <<'EOF'
+          import os, sys, tomllib
+          with open("ruvi-sidecar.toml", "rb") as f:
+              assets = tomllib.load(f)["release"]["assets"]
+          listed = {
+              name for target, name in assets.items() if target.endswith("-macos")
+          }
+          if not listed:
+              print("::error::ruvi-sidecar.toml [release.assets] lists no macOS targets")
+              sys.exit(1)
+          built = set(os.listdir("dist"))
+          for name in sorted(listed - built):
+              print(f"::error::ruvi-sidecar.toml lists {name}, which was not built")
+          for name in sorted(built - listed):
+              print(f"::error::{name} was built but is not a macOS asset in ruvi-sidecar.toml")
+          sys.exit(1 if listed != built else 0)
+          EOF
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-macos
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
   assemble:
     name: Check assets and write SHA256SUMS
     needs: build
@@ -111,22 +164,28 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: ruvi-harness-claude-driver-*
+          pattern: ruvi-harness-claude-driver-*-linux
           path: dist
           merge-multiple: true
-      # Every asset ruvi-sidecar.toml names must exist, and nothing else may
-      # be shipped.
-      - name: Match the assets to ruvi-sidecar.toml
+      # Every Linux asset ruvi-sidecar.toml names must exist, and nothing else
+      # may be shipped in the initial Linux bundle.
+      - name: Match Linux assets to ruvi-sidecar.toml
         run: |
           python3 - <<'EOF'
           import os, sys, tomllib
           with open("ruvi-sidecar.toml", "rb") as f:
-              listed = set(tomllib.load(f)["release"]["assets"].values())
+              assets = tomllib.load(f)["release"]["assets"]
+          listed = {
+              name for target, name in assets.items() if target.endswith("-linux")
+          }
+          if not listed:
+              print("::error::ruvi-sidecar.toml [release.assets] lists no Linux targets")
+              sys.exit(1)
           built = set(os.listdir("dist"))
           for name in sorted(listed - built):
               print(f"::error::ruvi-sidecar.toml lists {name}, which was not built")
           for name in sorted(built - listed):
-              print(f"::error::{name} was built but ruvi-sidecar.toml does not list it")
+              print(f"::error::{name} was built but is not a Linux asset in ruvi-sidecar.toml")
           sys.exit(1 if listed != built else 0)
           EOF
       # On a tag, the tag must match the version in Cargo.toml.
@@ -181,3 +240,48 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/ruvi-harness-claude-driver-*
+
+  attach-macos:
+    name: Attach macOS assets to the release
+    needs: [publish, build-macos]
+    # Runs only when the release exists and the macOS build passed; a failed or
+    # cancelled macOS build leaves the release intact so it can be retried later.
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.build-macos.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-macos
+          path: macos
+      - name: Attest macOS build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: macos/ruvi-harness-claude-driver-*-macos
+      - name: Upload macOS assets and refresh SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          gh release download "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir dist
+          cp macos/* dist/
+          chmod 0755 dist/ruvi-harness-claude-driver-*
+          test -f dist/ruvi-harness-claude-driver-aarch64-macos
+          test -f dist/ruvi-harness-claude-driver-x86_64-macos
+          (
+            cd dist
+            rm -f SHA256SUMS
+            LC_ALL=C sha256sum -- ruvi-harness-claude-driver-* > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+          cat dist/SHA256SUMS
+          gh release upload "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber \
+            dist/ruvi-harness-claude-driver-*-macos dist/SHA256SUMS
