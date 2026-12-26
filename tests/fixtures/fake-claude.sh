@@ -77,8 +77,12 @@ case "$first" in
     init '"Read"'
     printf '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour"},"uuid":"u","session_id":"%s"}\n' "$session"
     result true "limit reached" api_error ',"api_error_status":429' ;;
+  *SCENARIO:refused*)
+    init '"Read"'
+    result true "Refused" api_error "" ;;
   *SCENARIO:not-logged-in*)
     init '"Read"'
+    printf '{"type":"assistant","error":"authentication_failed","message":{"content":[{"type":"text","text":"Not logged in"}]}}\n'
     result true "Not logged in" api_error "" ;;
   *SCENARIO:crash-stderr*)
     init '"Read"'

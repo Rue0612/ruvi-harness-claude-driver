@@ -84,6 +84,8 @@ They go in the agent's `args`.
 | `start` | `claude auth login` | `{"open": "https://..."}`, the page where you sign in, then the account |
 | `end` | `claude auth logout` | `{"account": null}` |
 
+When Claude Code has no login that works during a turn, the prompt is answered with the error code `-32002`, and the harness asks you to sign in again.
+
 A step that fails says why on stderr. The browser must be on the same computer, because Claude Code waits for its answer on `localhost`.
 
 ## Good to know

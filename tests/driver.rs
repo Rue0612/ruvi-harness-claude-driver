@@ -193,15 +193,30 @@ fn rate_limit_becomes_a_quota_event() {
     assert!(daemon.close().success());
 }
 
-/// Claude Code errors (such as no login) and crashes answer the prompt with
+/// Without a login the prompt gets an error of its own, so the harness can ask
+/// the user to sign in, and nothing reads as the agent's words.
+#[test]
+fn an_ended_login_answers_with_its_own_error() {
+    let mut daemon = Daemon::start("login", &[]);
+    let session = daemon.open_session();
+    let id = prompt(&mut daemon, &session, "SCENARIO:not-logged-in", "build");
+    let (events, response) = daemon.until_response(&id);
+    assert_eq!(response["error"]["code"], -32002);
+    assert_eq!(response["error"]["message"], "Claude Code: Not logged in");
+    assert!(events.iter().all(|e| e["type"] != "text_delta"));
+    assert!(daemon.close().success());
+}
+
+/// Claude Code errors and crashes answer the prompt with
 /// an error, and the driver keeps serving.
 #[test]
 fn claude_errors_answer_the_prompt() {
     let mut daemon = Daemon::start("errors", &[]);
     let session = daemon.open_session();
-    let id = prompt(&mut daemon, &session, "SCENARIO:not-logged-in", "build");
+    let id = prompt(&mut daemon, &session, "SCENARIO:refused", "build");
     let (_, response) = daemon.until_response(&id);
-    assert_eq!(response["error"]["message"], "Claude Code: Not logged in");
+    assert_eq!(response["error"]["code"], -32000);
+    assert_eq!(response["error"]["message"], "Claude Code: Refused");
     let id = prompt(&mut daemon, &session, "SCENARIO:crash", "build");
     let (_, response) = daemon.until_response(&id);
     let crash_msg = response["error"]["message"].as_str().unwrap();

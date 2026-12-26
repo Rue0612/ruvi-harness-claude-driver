@@ -82,6 +82,8 @@ pub enum TurnEnd {
     Finished(String),
     /// Answer `driver/prompt` with this error message.
     Failed(String),
+    /// The same, because the user must sign in first.
+    NotSignedIn(String),
     /// The daemon closed or asked for shutdown; exit after cleanup.
     Shutdown,
 }
@@ -104,6 +106,14 @@ enum Stop {
     Shutdown,
 }
 
+/// Whether Claude Code could use its login.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Login {
+    Works,
+    /// It ended, or nobody is signed in.
+    Ended,
+}
+
 struct Turn<'a, 'w, W: Write> {
     ctx: &'a mut TurnCtx<'w, W>,
     session_id: &'a str,
@@ -119,6 +129,7 @@ struct Turn<'a, 'w, W: Write> {
     pending: HashMap<String, Pending>,
     result: Option<TurnResult>,
     quota_sent: bool,
+    login: Login,
     cancelled: bool,
     stop: Stop,
     failure: Option<String>,
@@ -159,6 +170,7 @@ pub fn run<W: Write>(ctx: &mut TurnCtx<'_, W>, request: &TurnRequest<'_>) -> Tur
         pending: HashMap::new(),
         result: None,
         quota_sent: false,
+        login: Login::Works,
         cancelled: false,
         stop: Stop::Running,
         failure: None,
@@ -249,6 +261,7 @@ impl<W: Write> Turn<'_, '_, W> {
                 self.fail(tools::outside_the_list(&tool));
             }
             Output::Events(events) => events.iter().for_each(|e| self.emit(e)),
+            Output::NotSignedIn => self.login = Login::Ended,
             Output::Quota(quota) => {
                 if !self.quota_sent {
                     self.quota_sent = true;
@@ -413,6 +426,8 @@ impl<W: Write> Turn<'_, '_, W> {
             self.complete(STOP_CANCELLED)
         } else if self.quota_sent {
             self.complete(STOP_QUOTA)
+        } else if result.is_error && self.login == Login::Ended {
+            TurnEnd::NotSignedIn(format!("Claude Code: {}", result.text))
         } else if result.is_error {
             TurnEnd::Failed(format!("Claude Code: {}", result.text))
         } else {

@@ -45,6 +45,19 @@ fn turns_assistant_blocks_into_text_and_tool_events() {
     );
 }
 
+/// Shape taken from Claude Code 2.1.358 once its login could not be renewed.
+/// Its text names a command that the user can't type here, so it isn't shown.
+#[test]
+fn an_ended_login_is_not_the_agents_text() {
+    let msg = json!({
+        "type": "assistant", "error": "authentication_failed",
+        "message": { "model": "<synthetic>", "content": [
+            { "type": "text", "text": "Not logged in · Please run /login" }
+        ]}
+    });
+    assert_eq!(translate(&msg, PROVIDER), Output::NotSignedIn);
+}
+
 #[test]
 fn long_summaries_are_cut() {
     let summary = summarize(&json!({ "command": "x".repeat(500) }));
