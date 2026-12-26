@@ -218,13 +218,16 @@ impl<W: Write> Driver<W> {
                 false,
             ),
         };
+        // A session opened again, as for another model, keeps what it already
+        // counted: Claude Code restores the total it had spent.
+        let cost = self.sessions.get(&id).map(|open| open.cost);
         let session = Session {
             cwd: params.cwd,
             model: params.model,
             started,
             capsule_context: params.capsule_context.filter(|c| !c.trim().is_empty()),
             servers: params.servers,
-            cost: CostMeter::default(),
+            cost: cost.unwrap_or_default(),
         };
         self.sessions.insert(id.clone(), session);
         Ok(json!({ "sessionId": id }))
@@ -341,5 +344,30 @@ mod tests {
         assert!(open_with_model(&mut driver, None).is_ok());
         assert!(open_with_model(&mut driver, Some("claude-sonnet-4-5-20250929")).is_ok());
         assert_eq!(driver.sessions.len(), 2);
+    }
+
+    /// Opening a session again, as for another model, must not count what it
+    /// had spent a second time.
+    #[test]
+    fn a_session_opened_again_keeps_its_cost() {
+        let mut driver = test_driver();
+        let opened = open_with_model(&mut driver, Some("sonnet")).unwrap();
+        let id = opened["sessionId"].as_str().unwrap().to_owned();
+        let version = Some("2.1.346");
+        let meter = |driver: &mut Driver<Vec<u8>>, total| {
+            let session = driver.sessions.get_mut(&id).unwrap();
+            session.cost.turn_cost(total, version)
+        };
+        assert_eq!(meter(&mut driver, 100), 100);
+
+        let again = driver.session_open(SessionOpenParams {
+            cwd: std::env::temp_dir(),
+            model: Some("opus".to_owned()),
+            resume_session_id: Some(id.clone()),
+            capsule_context: None,
+            servers: Vec::new(),
+        });
+        assert!(again.is_ok());
+        assert_eq!(meter(&mut driver, 130), 30);
     }
 }

@@ -25,6 +25,9 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 # Function length limit; the threshold is in clippy.toml.
 too_many_lines = "warn"
+# Forbid bare `allow` attributes and prefer `#[expect]` (AGENTS.md rule 11).
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
 
 # Size-focused release profile: the driver is a short-lived, I/O-bound JSON-RPC
 # sidecar with zero production `impl Drop` sites, so `panic = "abort"` and

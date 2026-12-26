@@ -1,0 +1,68 @@
+# Notifies the repository owner about their own pull requests, once CI is green.
+#
+# Those pull requests open under the owner's own account, and GitHub neither
+# notifies you about yourself nor lets you request your own review. A mention
+# written by GitHub's bot does notify.
+#
+# Runs when CI finishes and when a pull request leaves draft, whichever comes
+# last. `workflow_run` has a write token, so nothing from the pull request is
+# ever checked out or run: the shell only receives the commit id, and forks are
+# skipped.
+
+name: Notify owner
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches-ignore: [main]
+  pull_request:
+    types: [ready_for_review]
+
+permissions: {}
+
+concurrency:
+  # Both events can arrive together; one at a time keeps it to one mention.
+  group: notify-owner-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
+
+jobs:
+  mention:
+    name: Mention the owner
+    if: >-
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - name: Mention once per pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          ci="$(gh api "$repo/actions/workflows/ci.yml/runs?head_sha=$SHA&event=pull_request" \
+            --jq '.workflow_runs[0].conclusion')"
+          if [ "$ci" != success ]; then
+            exit 0
+          fi
+          numbers="$(gh api "$repo/commits/$SHA/pulls" --jq '.[]
+            | select(.state == "open" and (.draft | not) and .head.sha == env.SHA)
+            | select(.user.login == env.OWNER and .head.repo.full_name == env.GITHUB_REPOSITORY)
+            | .number')"
+          for number in $numbers; do
+            comments="$repo/issues/$number/comments"
+            earlier="$(gh api --paginate "$comments" --jq '.[]
+              | select(.user.login == "github-actions[bot]")
+              | select(.body | startswith("@" + env.OWNER + " "))
+              | .id')"
+            if [ -z "$earlier" ]; then
+              gh api "$comments" -f body="@$OWNER this pull request is ready for your review."
+            fi
+          done

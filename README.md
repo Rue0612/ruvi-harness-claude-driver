@@ -34,7 +34,7 @@ Runs **Claude Code** as an agent in [ruvi-harness](https://github.com/Rue0612/ru
    version = "0.1"
    ```
 
-3. Run `ruvi --sync`, then `:Harness start claude`.
+3. Run `ruvi --sync`, then `:harness start claude`.
 
 The agent can reach only `api.anthropic.com`. It reads your Claude Code login, but can't change it or its own settings, so if a turn fails with a login error, run `claude` once yourself. These defaults are in [`ruvi-sidecar.toml`](./ruvi-sidecar.toml), and a key you write in the agent's table replaces one.
 
@@ -63,6 +63,18 @@ They go in the agent's `args`.
 | `--claude <path>` | `claude` | The Claude Code to run |
 | `--provider-id <id>` | `claude` | The provider's name when its limit runs out |
 | `--build-permission-mode <mode>` | `acceptEdits` | `acceptEdits` edits files in the worktree without asking. `default` asks for each edit too |
+
+## Sign-in
+
+`ruvi-harness-claude-driver [options] sign-in <step>` lets the harness keep a login only for its agents. It always runs Claude Code's own commands, with `CLAUDE_CONFIG_DIR` where that login is kept, and never reads the login itself.
+
+| Step | Runs | Prints, one JSON per line |
+|---|---|---|
+| `status` | `claude auth status`, which also renews a login about to end | `{"account": {"name", "plan", "endsAt"}}`, or `{"account": null}` |
+| `start` | `claude auth login` | `{"open": "https://..."}`, the page where you sign in, then the account |
+| `end` | `claude auth logout` | `{"account": null}` |
+
+A step that fails says why on stderr. The browser must be on the same computer, because Claude Code waits for its answer on `localhost`.
 
 ## Good to know
 

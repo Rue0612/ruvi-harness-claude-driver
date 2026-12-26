@@ -7,6 +7,8 @@
 use std::ffi::OsString;
 use std::fmt;
 
+use crate::sign_in::Step;
+
 /// Default Claude Code executable, looked up on `PATH`.
 pub const DEFAULT_CLAUDE: &str = "claude";
 /// Default provider id reported in quota events.
@@ -20,6 +22,9 @@ ruvi-harness-claude-driver: runs the unmodified Claude Code CLI headless for ruv
 
 Speaks the ruvi-harness-driver v1 protocol on stdin/stdout. Started by ruvi-harnessd
 from [plugin.ruvi-harness.config.agents.<id>] in ~/.config/ruvi/config.toml.
+
+`sign-in status`, `sign-in start` and `sign-in end`, after the options, check, start and
+end the agents' login with Claude Code's own commands. ruvi-harnessd runs them.
 
 Options:
   --claude <path>                  Claude Code executable (default: claude, from PATH)
@@ -77,6 +82,8 @@ impl Default for Options {
 pub enum Command {
     /// Serve the driver protocol.
     Run(Options),
+    /// Check, start or end the agents' login.
+    SignIn(Options, Step),
     /// Print help.
     Help,
     /// Print the version.
@@ -115,10 +122,26 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, UsageE
                     }
                 };
             }
+            "sign-in" => {
+                let step = step(&text_value(&name, args.next())?)?;
+                return match args.next() {
+                    None => Ok(Command::SignIn(options, step)),
+                    Some(_) => Err(UsageError("`sign-in` goes last".into())),
+                };
+            }
             other => return Err(UsageError(format!("unknown argument `{other}`"))),
         }
     }
     Ok(Command::Run(options))
+}
+
+fn step(name: &str) -> Result<Step, UsageError> {
+    match name {
+        "status" => Ok(Step::Status),
+        "start" => Ok(Step::Start),
+        "end" => Ok(Step::End),
+        other => Err(UsageError(format!("unknown sign-in step `{other}`"))),
+    }
 }
 
 fn value(flag: &str, next: Option<OsString>) -> Result<OsString, UsageError> {
@@ -165,6 +188,25 @@ mod tests {
                 build_permission_mode: BuildPermissionMode::Default,
             }))
         );
+    }
+
+    #[test]
+    fn sign_in_takes_one_step_and_the_options_before_it() {
+        let options = Options {
+            claude: OsString::from("/opt/claude"),
+            ..Options::default()
+        };
+        assert_eq!(
+            parse(args(&["--claude", "/opt/claude", "sign-in", "end"])),
+            Ok(Command::SignIn(options, Step::End))
+        );
+        for bad in [
+            &["sign-in"][..],
+            &["sign-in", "token"],
+            &["sign-in", "end", "x"],
+        ] {
+            assert!(parse(args(bad)).is_err(), "{bad:?}");
+        }
     }
 
     /// `bypassPermissions` would let the agent skip the harness entirely.
