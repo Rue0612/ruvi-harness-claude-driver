@@ -64,6 +64,18 @@ They go in the agent's `args`.
 | `--provider-id <id>` | `claude` | The provider's name when its limit runs out |
 | `--build-permission-mode <mode>` | `acceptEdits` | `acceptEdits` edits files in the worktree without asking. `default` asks for each edit too |
 
+## Sign-in
+
+`ruvi-harness-claude-driver [options] sign-in <step>` lets the harness keep a login only for its agents. It always runs Claude Code's own commands, with `CLAUDE_CONFIG_DIR` where that login is kept, and never reads the login itself.
+
+| Step | Runs | Prints, one JSON per line |
+|---|---|---|
+| `status` | `claude auth status`, which also renews a login about to end | `{"account": {"name", "plan", "endsAt"}}`, or `{"account": null}` |
+| `start` | `claude auth login` | `{"open": "https://..."}`, the page where you sign in, then the account |
+| `end` | `claude auth logout` | `{"account": null}` |
+
+A step that fails says why on stderr. The browser must be on the same computer, because Claude Code waits for its answer on `localhost`.
+
 ## Good to know
 
 - The cost is Claude Code's own estimate, not your bill.

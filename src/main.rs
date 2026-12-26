@@ -15,11 +15,13 @@ mod protocol;
 mod rpc;
 mod server;
 mod session_id;
+mod sign_in;
 mod stderr_capture;
 mod tools;
 mod translate;
 mod turn;
 
+use std::fmt::Display;
 use std::io;
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -30,8 +32,15 @@ use options::Command;
 const EXIT_USAGE: u8 = 2;
 
 fn main() -> ExitCode {
-    let options = match options::parse(std::env::args_os().skip(1)) {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(left) = sign_in::act_as_browser(&args) {
+        return finish(left);
+    }
+    let options = match options::parse(args) {
         Ok(Command::Run(options)) => options,
+        Ok(Command::SignIn(options, step)) => {
+            return finish(sign_in::run(&options, step, &mut io::stdout()));
+        }
         Ok(Command::Help) => {
             print!("{}", options::USAGE);
             return ExitCode::SUCCESS;
@@ -49,4 +58,14 @@ fn main() -> ExitCode {
     inbox::spawn_daemon_reader(io::stdin(), tx.clone());
     server::Driver::new(options, io::stdout(), rx, tx).run();
     ExitCode::SUCCESS
+}
+
+fn finish(done: Result<(), impl Display>) -> ExitCode {
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("ruvi-harness-claude-driver: {err}");
+            ExitCode::FAILURE
+        }
+    }
 }
