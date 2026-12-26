@@ -41,21 +41,37 @@ impl Daemon {
 
     /// Like [`Self::start`], with extra environment variables.
     pub fn start_with_env(name: &str, args: &[&str], env: &[(&str, &str)]) -> Self {
+        Self::start_with_claude(name, &fake_claude(), args, env, None)
+    }
+
+    /// Starts the driver with a specific `--claude` executable and optional
+    /// file path to capture the driver's stderr.
+    pub fn start_with_claude(
+        name: &str,
+        claude: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+        stderr_file: Option<&Path>,
+    ) -> Self {
         let dir =
             std::env::temp_dir().join(format!("ruvi-claude-driver-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let claude_log = dir.join("claude-args.log");
+        let stderr = match stderr_file {
+            Some(path) => Stdio::from(std::fs::File::create(path).unwrap()),
+            None => Stdio::inherit(),
+        };
         let mut child = Command::new(env!("CARGO_BIN_EXE_ruvi-harness-claude-driver"))
             .arg("--claude")
-            .arg(fake_claude())
+            .arg(claude)
             .args(args)
             .current_dir(&dir)
             .env("FAKE_CLAUDE_LOG", &claude_log)
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(stderr)
             .spawn()
             .unwrap();
         let stdout = child.stdout.take().unwrap();

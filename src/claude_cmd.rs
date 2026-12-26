@@ -134,8 +134,8 @@ pub fn turn_args(options: &Options, spec: &TurnSpec<'_>) -> Vec<OsString> {
 }
 
 /// Builds a piped command running `options.claude` with `args` in `cwd`.
-/// Claude Code's stderr goes to the driver's stderr, which the daemon writes
-/// to the agent log.
+/// Claude Code's stderr is piped so the driver can retain a bounded diagnostic
+/// tail while forwarding all bytes to its own stderr (`agent.log`).
 #[must_use]
 pub fn command(options: &Options, args: &[OsString], cwd: &Path) -> Command {
     let mut cmd = Command::new(&options.claude);
@@ -144,7 +144,7 @@ pub fn command(options: &Options, args: &[OsString], cwd: &Path) -> Command {
         .envs(ENV.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
+        .stderr(Stdio::piped());
     cmd
 }
 

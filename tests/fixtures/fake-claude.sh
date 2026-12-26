@@ -27,6 +27,13 @@ case "$first" in
     printf '{"type":"system","subtype":"init","session_id":"%s","tools":["Read"],"claude_code_version":"2.1.346"}\n' "$session"
     printf '{"type":"result","subtype":"success","is_error":false,"result":"done","terminal_reason":"completed","total_cost_usd":%d.%02d,"usage":{"input_tokens":3,"output_tokens":4}}\n' $((cents / 100)) $((cents % 100)) ;;
   *'"subtype":"initialize"'*)
+    case "${FAKE_CLAUDE_PROBE:-}" in
+      crash)
+        printf 'fatal: broken installation\n' >&2
+        exit 7 ;;
+      eof)
+        exit 0 ;;
+    esac
     printf '{"type":"control_response","response":{"subtype":"success","request_id":"ruvi-probe","response":{"claude_code_version":"%s","models":[{"value":"sonnet","displayName":"Sonnet"}]}}}\n' "${FAKE_CLAUDE_VERSION-9.9.9}"
     cat > /dev/null
     exit 0 ;;
@@ -73,6 +80,14 @@ case "$first" in
   *SCENARIO:not-logged-in*)
     init '"Read"'
     result true "Not logged in" api_error "" ;;
+  *SCENARIO:crash-stderr*)
+    init '"Read"'
+    printf 'network panic\nunexpected EOF\n' >&2
+    exit 42 ;;
+  *SCENARIO:crash-signal*)
+    init '"Read"'
+    printf 'about to be killed\n' >&2
+    kill -KILL $$ ;;
   *SCENARIO:crash*)
     exit 3 ;;
 esac

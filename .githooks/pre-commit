@@ -1,7 +1,13 @@
 #!/bin/sh
-# Opt-in pre-commit hook for ruvi-harness-claude-driver.
-# Enable locally with: git config core.hooksPath .githooks
+# Opt-in pre-commit hook for ruvi-harness-claude-driver (for human developers only).
 # Runs fast checks (formatting, 500-line Rust file-size limit, strict clippy).
+#
+# Install a copy, and again after a change you have read:
+#   install -m 755 .githooks/pre-commit "$(git rev-parse --git-path hooks)/pre-commit"
+# Never point `core.hooksPath` here: Git would run every hook that a branch
+# you check out brings, such as `post-checkout`, before you read it.
+# If you previously enabled `core.hooksPath`, unset it first:
+#   git config --unset core.hooksPath
 
 set -eu
 
