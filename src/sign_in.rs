@@ -6,16 +6,20 @@
 //! `CLAUDE_CONFIG_DIR` at the directory where that login is kept. Each line
 //! on stdout is one [`Report`].
 
+#[path = "sign_in_stdout.rs"]
+mod stdout;
+
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 use std::{env, fs, process, thread};
 
 use serde::Serialize;
 use serde_json::Value;
 
+use self::stdout::{StdoutCapture, is_valid_link};
 use crate::options::Options;
 use crate::stderr_capture::{
     STDERR_DRAIN_TIMEOUT, StderrCapture, format_unexpected_exit, spawn_error,
@@ -27,8 +31,10 @@ const BROWSER_ENV: &str = "BROWSER";
 const LINK_ENV: &str = "RUVI_SIGN_IN_LINK";
 /// How often the driver looks for the address and for the end of the login.
 const POLL: Duration = Duration::from_millis(50);
-/// Longest address the driver passes on.
-const MAX_LINK_BYTES: u64 = 4096;
+/// Longest wait for Claude Code to emit a sign-in URL before giving up.
+const URL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Grace period to prefer the `BROWSER` hook over a fallback URL seen on stdout.
+const BROWSER_HOOK_GRACE: Duration = Duration::from_millis(500);
 
 /// What `sign-in` is asked to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,18 +69,37 @@ struct Account {
     ends_at: Option<Value>,
 }
 
+/// Result of a short-lived `claude` subprocess invocation.
+struct CommandOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    failure: String,
+}
+
 /// Does `step` and reports the account it leaves.
 pub fn run(options: &Options, step: Step, out: &mut impl Write) -> Result<(), String> {
     match step {
         Step::Status => {}
         Step::Start => start(options, out)?,
-        Step::End => drop(output(options, &["auth", "logout"])?),
+        Step::End => end(options)?,
     }
     let account = account(options)?;
     if step == Step::Start && account.is_none() {
         return Err("Claude Code ended the sign-in without an account".into());
     }
+    if step == Step::End && account.is_some() {
+        return Err("Claude Code is still signed in after logout".into());
+    }
     say(out, &Report::Account(account))
+}
+
+fn end(options: &Options) -> Result<(), String> {
+    let out = output(options, &["auth", "logout"])?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(out.failure)
+    }
 }
 
 fn say(out: &mut impl Write, report: &Report) -> Result<(), String> {
@@ -85,9 +110,9 @@ fn say(out: &mut impl Write, report: &Report) -> Result<(), String> {
 }
 
 fn account(options: &Options) -> Result<Option<Account>, String> {
-    let (stdout, failure) = output(options, &["auth", "status", "--json"])?;
+    let out = output(options, &["auth", "status", "--json"])?;
     // Nobody signed in is also a failure exit, so the answer decides.
-    let status: Value = serde_json::from_slice(&stdout).map_err(|_| failure)?;
+    let status: Value = serde_json::from_slice(&out.stdout).map_err(|_| out.failure)?;
     match status["loggedIn"].as_bool() {
         Some(true) => {}
         Some(false) => return Ok(None),
@@ -101,8 +126,8 @@ fn account(options: &Options) -> Result<Option<Account>, String> {
     }))
 }
 
-/// What `claude args` prints, and how to describe it if that is of no use.
-fn output(options: &Options, args: &[&str]) -> Result<(Vec<u8>, String), String> {
+/// What `claude args` prints, its exit status, and how to describe a failure.
+fn output(options: &Options, args: &[&str]) -> Result<CommandOutput, String> {
     let out = Command::new(&options.claude)
         .args(args)
         .stdin(Stdio::null())
@@ -111,7 +136,11 @@ fn output(options: &Options, args: &[&str]) -> Result<(Vec<u8>, String), String>
     let stderr = String::from_utf8_lossy(&out.stderr);
     let what = format!("`claude {}` failed", args.join(" "));
     let failure = format_unexpected_exit(&what, Some(out.status), &stderr);
-    Ok((out.stdout, failure))
+    Ok(CommandOutput {
+        status: out.status,
+        stdout: out.stdout,
+        failure,
+    })
 }
 
 /// Runs Claude Code's own sign-in, and reports its page as soon as it wants
@@ -120,24 +149,44 @@ fn start(options: &Options, out: &mut impl Write) -> Result<(), String> {
     let this = env::current_exe().map_err(|err| err.to_string())?;
     let link = env::temp_dir().join(format!("sign-in-link-{}", process::id()));
     let _ = fs::remove_file(&link);
+    let _ = fs::remove_file(link.with_extension("part"));
     let mut child = Command::new(&options.claude)
         .args(["auth", "login", "--claudeai"])
         .env(BROWSER_ENV, this)
         .env(LINK_ENV, &link)
         .stdin(Stdio::null())
-        // It repeats the address there, with a code to paste by hand.
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| spawn_error(&options.claude, &err))?;
     let stderr = child.stderr.take().map(StderrCapture::spawn);
-    let ended = follow(&mut child, &link, out);
+    let stdout = child.stdout.take().map(StdoutCapture::spawn);
+    let ended = follow(
+        &mut child,
+        &link,
+        stdout.as_ref(),
+        options.sign_in_timeout,
+        out,
+    );
     if ended.is_err() {
         let _ = child.kill();
         let _ = child.wait();
     }
     let _ = fs::remove_file(&link);
-    let status = ended?;
+    let _ = fs::remove_file(link.with_extension("part"));
+    let status = match ended {
+        Ok(status) => status,
+        Err(err) => {
+            let stderr = stderr.map_or_else(String::new, |s| s.finish(STDERR_DRAIN_TIMEOUT));
+            if let Some(capture) = stdout {
+                capture.wait_done(STDERR_DRAIN_TIMEOUT);
+            }
+            return Err(format_unexpected_exit(&err, None, &stderr));
+        }
+    };
+    if let Some(capture) = stdout {
+        capture.wait_done(STDERR_DRAIN_TIMEOUT);
+    }
     if status.success() {
         return Ok(());
     }
@@ -149,19 +198,74 @@ fn start(options: &Options, out: &mut impl Write) -> Result<(), String> {
 fn follow(
     child: &mut Child,
     link: &Path,
+    stdout: Option<&StdoutCapture>,
+    overall_timeout: Duration,
     out: &mut impl Write,
-) -> Result<process::ExitStatus, String> {
+) -> Result<ExitStatus, String> {
+    let started = Instant::now();
+    let url_timeout = URL_DISCOVERY_TIMEOUT.min(overall_timeout);
+    let url_deadline = started + url_timeout;
+    let overall_deadline = started + overall_timeout;
     let mut told = false;
+    let mut fallback_seen_at: Option<Instant> = None;
     loop {
-        if !told && let Ok(url) = fs::read_to_string(link) {
-            say(out, &Report::Open(url))?;
-            told = true;
+        if !told {
+            if let Some(url) = read_valid_link(link) {
+                say(out, &Report::Open(url))?;
+                told = true;
+            } else if let Some(url) = stdout.and_then(StdoutCapture::fallback_url) {
+                let seen_at = *fallback_seen_at.get_or_insert_with(Instant::now);
+                let now = Instant::now();
+                if now >= seen_at + BROWSER_HOOK_GRACE || now >= url_deadline {
+                    say(out, &Report::Open(url))?;
+                    told = true;
+                }
+            }
         }
         if let Some(status) = child.try_wait().map_err(|err| err.to_string())? {
+            if !told {
+                emit_final_link(link, stdout, out)?;
+            }
             return Ok(status);
+        }
+        let now = Instant::now();
+        if !told && now >= url_deadline {
+            return Err(format!(
+                "Claude Code did not provide a sign-in URL within {}s",
+                url_timeout.as_secs()
+            ));
+        }
+        if now >= overall_deadline {
+            return Err(format!(
+                "Claude Code sign-in timed out after {}s",
+                overall_timeout.as_secs()
+            ));
         }
         thread::sleep(POLL);
     }
+}
+
+fn emit_final_link(
+    link: &Path,
+    stdout: Option<&StdoutCapture>,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    if let Some(url) = read_valid_link(link) {
+        return say(out, &Report::Open(url));
+    }
+    if let Some(capture) = stdout {
+        capture.wait_done(STDERR_DRAIN_TIMEOUT);
+        if let Some(url) = capture.fallback_url() {
+            return say(out, &Report::Open(url));
+        }
+    }
+    Ok(())
+}
+
+fn read_valid_link(link: &Path) -> Option<String> {
+    fs::read_to_string(link)
+        .ok()
+        .filter(|url| is_valid_link(url))
 }
 
 /// When Claude Code started this program as its browser, leaves the address
@@ -175,7 +279,7 @@ pub fn act_as_browser(args: &[OsString]) -> Option<io::Result<()>> {
 }
 
 fn leave_link(link: &Path, url: &str) -> io::Result<()> {
-    if !url.starts_with("https://") || url.len() as u64 > MAX_LINK_BYTES {
+    if !is_valid_link(url) {
         return Err(io::Error::other("not an address to sign in at"));
     }
     // Renamed into place, so the driver never reads half of it.
