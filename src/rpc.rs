@@ -3,6 +3,21 @@
 //! One JSON value per line on stdin and stdout, as the daemon's bounded stdio
 //! transport expects. Lines longer than [`MAX_LINE_BYTES`] are refused so a
 //! broken peer cannot make the driver allocate without bound.
+//!
+//! # Why this module stays self-contained
+//!
+//! Per `AGENTS.md` Rule 3, `ruvi-harness-claude-driver` forbids git
+//! dependencies and depends only on `serde` and `serde_json`, so it does not
+//! import `ruvi-plugin-sdk::jsonrpc`. Keep its framing and error codes aligned
+//! with the shared protocol while preserving two intentional differences:
+//!
+//! - **Oversized frames are drained:** [`read_line`] discards bytes up to the
+//!   next `\n` and reports [`Line::TooLarge`] so the driver can stay synchronized
+//!   on the stream, whereas `ruvi-plugin-sdk::jsonrpc::read_bounded_line` stops
+//!   immediately after `max_bytes + 2` bytes for connection-teardown callers.
+//! - **Lossy UTF-8 decoding:** [`read_line`] decodes non-UTF-8 bytes via
+//!   `String::from_utf8_lossy` so malformed lines become JSON parse errors
+//!   instead of terminating the reader with `io::ErrorKind::InvalidData`.
 
 use std::io::{self, BufRead, Write};
 
