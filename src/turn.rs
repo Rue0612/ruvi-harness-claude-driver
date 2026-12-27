@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ExitStatus};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::claude_cmd::{self, Mode, TurnSpec};
+use crate::content;
 use crate::cost::CostMeter;
 use crate::events::AgentEvent;
 use crate::inbox::{self, Input};
@@ -73,6 +74,8 @@ pub struct TurnRequest<'a> {
     pub spec: TurnSpec<'a>,
     /// User message text.
     pub prompt: &'a str,
+    /// Image files sent with it.
+    pub images: &'a [PathBuf],
 }
 
 /// How a turn ended.
@@ -177,13 +180,15 @@ pub fn run<W: Write>(ctx: &mut TurnCtx<'_, W>, request: &TurnRequest<'_>) -> Tur
         deadline: None,
         version: None,
     };
-    let message = json!({
-        "type": "user",
-        "message": { "role": "user", "content": request.prompt },
-        "parent_tool_use_id": null,
-        "session_id": request.session_id,
+    let sent = content::of(request.prompt, request.images).and_then(|content| {
+        turn.send_to_claude(&json!({
+            "type": "user",
+            "message": { "role": "user", "content": content },
+            "parent_tool_use_id": null,
+            "session_id": request.session_id,
+        }))
     });
-    if let Err(err) = turn.send_to_claude(&message) {
+    if let Err(err) = sent {
         turn.failure = Some(format!("could not send the prompt to Claude Code: {err}"));
         turn.stop_now();
     }

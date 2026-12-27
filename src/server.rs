@@ -57,6 +57,9 @@ pub(crate) struct PromptParams {
     pub(crate) session_id: String,
     pub(crate) prompt: String,
     pub(crate) mode: PromptMode,
+    /// Image files sent with the prompt, where the sandbox can read them.
+    #[serde(default)]
+    pub(crate) images: Vec<PathBuf>,
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,6 +184,7 @@ impl<W: Write> Driver<W> {
             "supportsFork": false,
             "supportsRollback": false,
             "supportsQuotaSignals": true,
+            "supportsImages": true,
         }))
     }
 
@@ -260,6 +264,7 @@ impl<W: Write> Driver<W> {
                 servers: &session.servers,
             },
             prompt: &prompt,
+            images: &params.images,
         };
         let mut ctx = TurnCtx {
             options: &self.options,
