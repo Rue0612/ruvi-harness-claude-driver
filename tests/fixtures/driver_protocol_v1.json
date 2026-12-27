@@ -95,6 +95,12 @@
       "prompt": "Implement the fix.",
       "mode": "build"
     },
+    "request_extra_usage": {
+      "sessionId": "00000000-0000-4000-8000-000000000001",
+      "prompt": "Go on.",
+      "mode": "build",
+      "extraUsage": true
+    },
     "response": {
       "stopReason": "end_turn"
     }
@@ -132,7 +138,8 @@
       "reason": "Claude Code five_hour limit reached",
       "retry_after_secs": 300,
       "http_status": 429,
-      "recoverable": true
+      "recoverable": true,
+      "extra_usage": true
     },
     "completed": {
       "type": "completed",

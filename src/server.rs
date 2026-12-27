@@ -60,6 +60,9 @@ pub(crate) struct PromptParams {
     /// Image files sent with the prompt, where the sandbox can read them.
     #[serde(default)]
     pub(crate) images: Vec<PathBuf>,
+    /// The user said yes to extra usage, which costs money.
+    #[serde(default)]
+    pub(crate) extra_usage: bool,
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,6 +268,7 @@ impl<W: Write> Driver<W> {
             },
             prompt: &prompt,
             images: &params.images,
+            extra_usage: params.extra_usage,
         };
         let mut ctx = TurnCtx {
             options: &self.options,

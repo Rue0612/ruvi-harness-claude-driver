@@ -24,11 +24,19 @@ const SUMMARY_FIELDS: &[&str] = &[
 ];
 /// HTTP status that means a rate or usage limit.
 const HTTP_TOO_MANY_REQUESTS: u16 = 429;
+/// `api_error` of a failure because the plan ran out. Another failure with
+/// that status is a server that is busy for a moment.
+const PLAN_RAN_OUT: &str = "usage_limit_reached";
+/// `error` of the message Claude Code writes in the agent's place when a
+/// limit stopped it.
+const LIMITED: &str = "rate_limit";
 /// Microdollars per US dollar.
 const MICROS_PER_DOLLAR: f64 = 1_000_000.0;
 /// `error` of the message Claude Code writes in the agent's place when nobody
 /// is signed in, or the login ended.
 const NOT_SIGNED_IN: &str = "authentication_failed";
+/// How the `terminal_reason` of an interrupted turn starts.
+const ABORTED_START: &str = "aborted";
 /// `rate_limit_event` status that means the limit was hit.
 const RATE_LIMIT_REJECTED: &str = "rejected";
 
@@ -41,10 +49,21 @@ pub struct TurnResult {
     pub text: String,
     /// HTTP status of a failed API call, when reported.
     pub api_error_status: Option<u16>,
+    /// What kind of failure that was, when reported.
+    pub api_error: Option<String>,
     /// Why the turn ended (`terminal_reason`, falling back to `stop_reason`).
     pub stop_reason: Option<String>,
     /// Token and cost accounting.
     pub usage: Option<AgentEvent>,
+}
+
+impl TurnResult {
+    /// Whether an interrupt ended the turn before its own end.
+    #[must_use]
+    pub fn was_aborted(&self) -> bool {
+        let reason = self.stop_reason.as_deref().unwrap_or_default();
+        self.is_error || reason.starts_with(ABORTED_START)
+    }
 }
 
 /// One understood line from Claude Code.
@@ -63,8 +82,13 @@ pub enum Output {
     Events(Vec<AgentEvent>),
     /// Anthropic takes no login that Claude Code has.
     NotSignedIn,
-    /// A limit was hit.
-    Quota(QuotaExhausted),
+    /// The plan ran out. With `paid`, Claude Code goes on with extra usage.
+    Quota {
+        /// What the daemon is told.
+        quota: QuotaExhausted,
+        /// This request already cost money.
+        paid: bool,
+    },
     /// Claude Code asks whether a tool may run.
     PermissionRequest {
         /// Control request id to answer.
@@ -108,6 +132,8 @@ pub fn translate(message: &Value, provider_id: &str) -> Output {
             version: str_at(message, "claude_code_version").map(str::to_owned),
         },
         Some("assistant") if str_at(message, "error") == Some(NOT_SIGNED_IN) => Output::NotSignedIn,
+        // The result says it too, and these are not the agent's words.
+        Some("assistant") if str_at(message, "error") == Some(LIMITED) => Output::Ignored,
         Some("assistant") => Output::Events(assistant_events(&message["message"]["content"])),
         Some("rate_limit_event") => rate_limit(&message["rate_limit_info"], provider_id),
         Some("control_request") => control_request(message),
@@ -121,18 +147,27 @@ pub fn translate(message: &Value, provider_id: &str) -> Output {
     }
 }
 
-/// The quota event for a failed result, if its status says a limit was hit.
+/// The quota event for a failed result, if it says that the plan ran out.
 #[must_use]
 pub fn quota_from_result(result: &TurnResult, provider_id: &str) -> Option<QuotaExhausted> {
-    (result.is_error && result.api_error_status == Some(HTTP_TOO_MANY_REQUESTS)).then(|| {
-        QuotaExhausted {
-            provider_id: provider_id.to_owned(),
-            reason: result.text.clone(),
-            retry_after_secs: None,
-            http_status: result.api_error_status,
-            recoverable: true,
-        }
+    is_plan_over(result).then(|| QuotaExhausted {
+        provider_id: provider_id.to_owned(),
+        reason: result.text.clone(),
+        retry_after_secs: None,
+        http_status: result.api_error_status,
+        recoverable: true,
+        extra_usage: false,
     })
+}
+
+/// Whether a turn failed because the plan ran out. A release that doesn't say
+/// which failure it was counts as such.
+#[must_use]
+pub fn is_plan_over(result: &TurnResult) -> bool {
+    let kind = result.api_error.as_deref();
+    result.is_error
+        && result.api_error_status == Some(HTTP_TOO_MANY_REQUESTS)
+        && kind.is_none_or(|kind| kind == PLAN_RAN_OUT)
 }
 
 fn assistant_events(content: &Value) -> Vec<AgentEvent> {
@@ -160,20 +195,28 @@ fn rate_limit(info: &Value, provider_id: &str) -> Output {
     if str_at(info, "status") != Some(RATE_LIMIT_REJECTED) {
         return Output::Ignored;
     }
-    let kind = str_at(info, "rateLimitType").unwrap_or("usage");
+    // Without a limit's name, the server is only busy for a moment.
+    let Some(kind) = str_at(info, "rateLimitType") else {
+        return Output::Ignored;
+    };
+    let paid = info["isUsingOverage"] == true;
     let retry_after_secs = info["resetsAt"].as_u64().map(|reset| {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         reset.saturating_sub(now)
     });
-    Output::Quota(QuotaExhausted {
-        provider_id: provider_id.to_owned(),
-        reason: format!("Claude Code {kind} limit reached"),
-        retry_after_secs,
-        http_status: None,
-        recoverable: true,
-    })
+    Output::Quota {
+        quota: QuotaExhausted {
+            provider_id: provider_id.to_owned(),
+            reason: format!("Claude Code {kind} limit reached"),
+            retry_after_secs,
+            http_status: None,
+            recoverable: true,
+            extra_usage: paid,
+        },
+        paid,
+    }
 }
 
 fn control_request(message: &Value) -> Output {
@@ -221,6 +264,7 @@ fn turn_result(message: &Value) -> TurnResult {
         api_error_status: message["api_error_status"]
             .as_u64()
             .and_then(|s| u16::try_from(s).ok()),
+        api_error: str_at(message, "api_error").map(str::to_owned),
         stop_reason: str_at(message, "terminal_reason")
             .or_else(|| str_at(message, "stop_reason"))
             .map(str::to_owned),

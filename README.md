@@ -21,6 +21,7 @@ Runs **Claude Code** as an agent in [ruvi-harness](https://github.com/Rue0612/ru
 - **Plan turns can't change anything.** They only have `Read`, `Grep`, `Glob` and the harness's tools, which refuse to edit in Plan mode.
 - **A repository can't give itself more access.** Its `.claude/` settings and `.mcp.json` are ignored.
 - **Real costs.** Each turn reports its own tokens and cost, so the harness can stop at your limit.
+- **No paid extra usage without your yes.** When your plan runs out, the turn stops and the harness asks you. Claude Code only says that it uses extra usage after the first paid answer, so that one request can still be paid.
 
 ## Install
 
