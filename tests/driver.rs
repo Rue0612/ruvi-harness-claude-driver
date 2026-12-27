@@ -29,6 +29,7 @@ fn initialize_returns_claude_models() {
             "supportsFork": false,
             "supportsRollback": false,
             "supportsQuotaSignals": true,
+            "supportsImages": true,
         })
     );
     let bad = daemon.request("driver/initialize", &json!({ "protocolVersion": 2 }));
