@@ -41,7 +41,7 @@ Runs **Claude Code** as an agent in [ruvi-harness](https://github.com/Rue0612/ru
 
 The agent can reach only `api.anthropic.com`. Claude Code uses the agents' login, but can't change it or its own settings, and its file tools can't open the login, even if you say yes. These defaults are in [`ruvi-sidecar.toml`](./ruvi-sidecar.toml), and a key you write in the agent's table replaces one.
 
-Releases have binaries for Linux and macOS, x86_64 and aarch64.
+Releases have binaries for Linux and macOS, x86_64 and aarch64. The macOS ones are attached a little after the Linux ones; a release that says they are missing is waiting for that build to be run again.
 
 ### With your own Claude Code
 
