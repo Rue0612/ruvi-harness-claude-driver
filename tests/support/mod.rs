@@ -30,7 +30,27 @@ fn fake_claude() -> PathBuf {
 
 /// The MCP server `ruvi-harnessd` names in `driver/session_open`.
 pub fn harness_server() -> Value {
-    json!({ "args": ["mcp-bridge"], "command": "/opt/ruvi-harnessd", "name": "ruvi-harness" })
+    json!({
+        "args": ["mcp-bridge"],
+        "command": "/opt/ruvi-harnessd",
+        "name": "ruvi-harness",
+        "non_edit_tools": [
+            "collective_read_capsule",
+            "output_read",
+            "shell_cargo",
+            "shell_git",
+            "shell",
+            "verify",
+            "lsp_diagnostics",
+            "chat_read",
+            "read_slice",
+            "read_symbol",
+            "repo_map",
+            "list_files",
+            "search_text",
+            "propose_team"
+        ]
+    })
 }
 
 impl Daemon {
