@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use crate::claude_cmd::{self, Mode, TurnSpec};
 use crate::content;
 use crate::cost::CostMeter;
-use crate::events::AgentEvent;
+use crate::events::{AgentEvent, QuotaExhausted};
 use crate::inbox::{self, Input};
 use crate::options::Options;
 use crate::protocol;
@@ -76,6 +76,8 @@ pub struct TurnRequest<'a> {
     pub prompt: &'a str,
     /// Image files sent with it.
     pub images: &'a [PathBuf],
+    /// The user said yes to extra usage, which costs money.
+    pub extra_usage: bool,
 }
 
 /// How a turn ended.
@@ -117,6 +119,15 @@ enum Login {
     Ended,
 }
 
+/// Who had Claude Code interrupted.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd)]
+enum Interrupt {
+    Nobody,
+    /// The driver: going on costs money, and nobody said yes.
+    ForMoney,
+    User,
+}
+
 struct Turn<'a, 'w, W: Write> {
     ctx: &'a mut TurnCtx<'w, W>,
     session_id: &'a str,
@@ -131,9 +142,11 @@ struct Turn<'a, 'w, W: Write> {
     exit_status: Option<ExitStatus>,
     pending: HashMap<String, Pending>,
     result: Option<TurnResult>,
-    quota_sent: bool,
+    /// The plan ran out during the turn.
+    quota: Option<QuotaExhausted>,
+    extra_usage: bool,
     login: Login,
-    cancelled: bool,
+    interrupt: Interrupt,
     stop: Stop,
     failure: Option<String>,
     deadline: Option<Instant>,
@@ -172,9 +185,10 @@ pub fn run<W: Write>(ctx: &mut TurnCtx<'_, W>, request: &TurnRequest<'_>) -> Tur
         exit_status: None,
         pending: HashMap::new(),
         result: None,
-        quota_sent: false,
+        quota: None,
+        extra_usage: request.extra_usage,
         login: Login::Works,
-        cancelled: false,
+        interrupt: Interrupt::Nobody,
         stop: Stop::Running,
         failure: None,
         deadline: None,
@@ -267,10 +281,12 @@ impl<W: Write> Turn<'_, '_, W> {
             }
             Output::Events(events) => events.iter().for_each(|e| self.emit(e)),
             Output::NotSignedIn => self.login = Login::Ended,
-            Output::Quota(quota) => {
-                if !self.quota_sent {
-                    self.quota_sent = true;
-                    self.emit(&AgentEvent::QuotaExhausted(quota));
+            Output::Quota { paid, .. } if paid && self.extra_usage => {}
+            Output::Quota { quota, paid } => {
+                self.quota.get_or_insert(quota);
+                if paid {
+                    // Only the user may choose to spend money.
+                    self.interrupt(Interrupt::ForMoney);
                 }
             }
             Output::PermissionRequest {
@@ -336,12 +352,20 @@ impl<W: Write> Turn<'_, '_, W> {
         stdin.flush()
     }
 
+    /// Interrupts Claude Code because the user asked for it.
+    fn cancel(&mut self) {
+        self.interrupt(Interrupt::User);
+    }
+
     /// Interrupts Claude Code once, then gives it [`INTERRUPT_GRACE`].
-    fn interrupt(&mut self) {
-        if self.cancelled {
+    fn interrupt(&mut self, by: Interrupt) {
+        let before = self.interrupt;
+        if by > before {
+            self.interrupt = by;
+        }
+        if before != Interrupt::Nobody {
             return;
         }
-        self.cancelled = true;
         let request = json!({
             "type": "control_request",
             "request_id": format!("interrupt-{}", self.session_id),
@@ -397,8 +421,15 @@ impl<W: Write> Turn<'_, '_, W> {
             return TurnEnd::Failed(failure);
         }
         let Some(result) = self.result.take() else {
-            if self.cancelled {
+            if self.interrupt == Interrupt::User {
                 return self.complete(STOP_CANCELLED);
+            }
+            if let Some(quota) = self
+                .quota
+                .take_if(|_| self.interrupt == Interrupt::ForMoney)
+            {
+                self.emit(&AgentEvent::QuotaExhausted(quota));
+                return self.complete(STOP_QUOTA);
             }
             let stderr = self
                 .stderr
@@ -411,11 +442,14 @@ impl<W: Write> Turn<'_, '_, W> {
                 &stderr,
             ));
         };
-        if !self.quota_sent
-            && let Some(quota) =
-                translate::quota_from_result(&result, &self.ctx.options.provider_id)
-        {
-            self.quota_sent = true;
+        let ran_out = translate::is_plan_over(&result);
+        // Told also when the turn ended before the interrupt: the next one
+        // would cost money. A limit that stopped nothing is no news.
+        let quota = self.quota.take().filter(|q| ran_out || q.extra_usage);
+        let quota =
+            quota.or_else(|| translate::quota_from_result(&result, &self.ctx.options.provider_id));
+        let cut = quota.is_some() && (ran_out || result.was_aborted());
+        if let Some(quota) = quota {
             self.emit(&AgentEvent::QuotaExhausted(quota));
         }
         if let Some(mut usage) = result.usage.clone() {
@@ -427,9 +461,9 @@ impl<W: Write> Turn<'_, '_, W> {
             }
             self.emit(&usage);
         }
-        if self.cancelled {
+        if self.interrupt == Interrupt::User {
             self.complete(STOP_CANCELLED)
-        } else if self.quota_sent {
+        } else if cut {
             self.complete(STOP_QUOTA)
         } else if result.is_error && self.login == Login::Ended {
             TurnEnd::NotSignedIn(format!("Claude Code: {}", result.text))

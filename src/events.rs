@@ -21,6 +21,9 @@ pub struct QuotaExhausted {
     pub http_status: Option<u16>,
     /// Whether waiting on the same provider can recover.
     pub recoverable: bool,
+    /// The account can go on now with extra usage, which costs money.
+    #[serde(default)]
+    pub extra_usage: bool,
 }
 
 /// One streamed or terminal event of a prompt turn.
@@ -76,6 +79,7 @@ mod tests {
             retry_after_secs: Some(5),
             http_status: Some(429),
             recoverable: true,
+            extra_usage: false,
         });
         assert_eq!(
             serde_json::to_value(&event).unwrap(),
@@ -86,6 +90,7 @@ mod tests {
                 "retry_after_secs": 5,
                 "http_status": 429,
                 "recoverable": true,
+                "extra_usage": false,
             })
         );
     }

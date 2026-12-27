@@ -119,6 +119,13 @@ fn prompt_contract_decodes_plan_and_build_params() {
 
     let build: PromptParams = serde_json::from_value(f["prompt"]["request_build"].clone()).unwrap();
     assert_eq!(build.mode, PromptMode::Build);
+    assert!(!build.extra_usage, "never without a yes");
+    let paid = f["prompt"]["request_extra_usage"].clone();
+    assert!(
+        serde_json::from_value::<PromptParams>(paid)
+            .unwrap()
+            .extra_usage
+    );
     assert_eq!(f["prompt"]["response"]["stopReason"], "end_turn");
 }
 
@@ -179,6 +186,7 @@ fn driver_events_contract_round_trips_present_and_absent_usage_and_quota() {
                 retry_after_secs: Some(300),
                 http_status: Some(429),
                 recoverable: true,
+                extra_usage: true,
             }),
         ),
         (

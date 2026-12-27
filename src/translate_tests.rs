@@ -97,14 +97,37 @@ fn reads_permission_requests() {
 fn rejected_rate_limit_is_a_quota_event() {
     let msg = json!({ "type": "rate_limit_event",
                       "rate_limit_info": { "status": "rejected", "rateLimitType": "five_hour" } });
-    let Output::Quota(quota) = translate(&msg, PROVIDER) else {
+    let Output::Quota { quota, paid } = translate(&msg, PROVIDER) else {
         panic!("expected quota")
     };
+    assert!(!paid && !quota.extra_usage);
     assert_eq!(quota.reason, "Claude Code five_hour limit reached");
     assert!(quota.recoverable);
     let warning = json!({ "type": "rate_limit_event",
                           "rate_limit_info": { "status": "allowed_warning" } });
     assert_eq!(translate(&warning, PROVIDER), Output::Ignored);
+}
+
+/// Shapes taken from Claude Code 2.1.358 against a stand-in for the API.
+#[test]
+fn tells_extra_usage_and_a_busy_server_apart_from_the_plan() {
+    let paid = json!({ "type": "rate_limit_event", "rate_limit_info": {
+        "status": "rejected", "resetsAt": 1_798_385_080_u64, "rateLimitType": "five_hour",
+        "overageStatus": "allowed", "isUsingOverage": true } });
+    let Output::Quota { quota, paid } = translate(&paid, PROVIDER) else {
+        panic!("expected quota")
+    };
+    assert!(paid && quota.extra_usage);
+    let busy = json!({ "type": "rate_limit_event",
+                       "rate_limit_info": { "status": "rejected", "isUsingOverage": false } });
+    assert_eq!(translate(&busy, PROVIDER), Output::Ignored);
+    let words = json!({ "type": "assistant", "error": "rate_limit",
+        "message": { "content": [{ "type": "text", "text": "You've hit your 5-hour limit" }] } });
+    assert_eq!(
+        translate(&words, PROVIDER),
+        Output::Ignored,
+        "not the agent's"
+    );
 }
 
 /// Shape taken from Claude Code 2.1 with no credentials.
@@ -200,6 +223,11 @@ fn http_429_result_is_a_quota_event() {
     };
     let quota = quota_from_result(&result, PROVIDER).unwrap();
     assert_eq!(quota.http_status, Some(429));
+    let busy = TurnResult {
+        api_error: Some("overloaded".into()),
+        ..result
+    };
+    assert_eq!(quota_from_result(&busy, PROVIDER), None);
 }
 
 #[test]

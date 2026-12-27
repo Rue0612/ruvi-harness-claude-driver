@@ -24,7 +24,7 @@ impl<W: Write> Turn<'_, '_, W> {
         match rpc::decode(&text) {
             Ok(Incoming::Response { id, outcome }) => self.on_permission_answer(&id, outcome),
             Ok(Incoming::Notification { method, params }) => match method.as_str() {
-                protocol::CANCEL if targets(&params, self.session_id) => self.interrupt(),
+                protocol::CANCEL if targets(&params, self.session_id) => self.cancel(),
                 protocol::SHUTDOWN => self.shut_down(),
                 _ => {}
             },

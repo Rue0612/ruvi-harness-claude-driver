@@ -79,7 +79,28 @@ case "$first" in
   *SCENARIO:quota*)
     init '"Read"'
     printf '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour"},"uuid":"u","session_id":"%s"}\n' "$session"
-    result true "limit reached" api_error ',"api_error_status":429' ;;
+    printf '{"type":"assistant","error":"rate_limit","message":{"content":[{"type":"text","text":"limit reached"}]}}\n'
+    result true "limit reached" api_error ',"api_error_status":429,"api_error":"usage_limit_reached"' ;;
+  *SCENARIO:busy*)
+    init '"Read"'
+    printf '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}\n'
+    result true "Server is busy" api_error ',"api_error_status":429,"api_error":"rate_limit"' ;;
+  *SCENARIO:extra-usage*)
+    # The account pays for what comes after the plan. "fast" ends before an
+    # interrupt can reach it.
+    init '"Read"'
+    printf '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","overageStatus":"allowed","isUsingOverage":true}}\n'
+    case "$first" in
+      *extra-usage-fast*) result false done completed "" ;;
+      *extra-usage-paid*)
+        printf '{"type":"assistant","message":{"content":[{"type":"text","text":"going on"}]}}\n'
+        result false done completed "" ;;
+      *)
+        IFS= read -r interrupt
+        case "$interrupt" in
+          *'"subtype":"interrupt"'*) result true "" aborted_streaming "" ;;
+        esac ;;
+    esac ;;
   *SCENARIO:refused*)
     init '"Read"'
     result true "Refused" api_error "" ;;

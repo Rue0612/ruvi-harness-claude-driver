@@ -222,6 +222,48 @@ fn rate_limit_becomes_a_quota_event() {
         .collect();
     assert_eq!(quotas.len(), 1);
     assert_eq!(quotas[0]["reason"], "Claude Code five_hour limit reached");
+    assert_eq!(quotas[0]["extra_usage"], false);
+    assert!(events.iter().all(|e| e["type"] != "text_delta"));
+    assert!(daemon.close().success());
+}
+
+/// A server that is busy for a moment is a failed turn: the plan is fine.
+#[test]
+fn a_busy_server_is_not_the_end_of_the_plan() {
+    let mut daemon = Daemon::start("busy", &[]);
+    let session = daemon.open_session();
+    let id = prompt(&mut daemon, &session, "SCENARIO:busy", "build");
+    let (events, response) = daemon.until_response(&id);
+    assert_eq!(response["error"]["message"], "Claude Code: Server is busy");
+    assert!(events.iter().all(|e| e["type"] != "quota_exhausted"));
+    assert!(daemon.close().success());
+}
+
+/// Extra usage costs money: Claude Code is stopped as soon as it uses it,
+/// unless the prompt says that the user said yes.
+#[test]
+fn extra_usage_waits_for_a_yes() {
+    let mut daemon = Daemon::start("extra", &[]);
+    let session = daemon.open_session();
+    for (scenario, stop) in [
+        ("extra-usage", "quota_exhausted"),
+        // It ended before it could be stopped, but the next turn would pay.
+        ("extra-usage-fast", "completed"),
+    ] {
+        let text = format!("SCENARIO:{scenario}");
+        let id = prompt(&mut daemon, &session, &text, "build");
+        let (events, response) = daemon.until_response(&id);
+        assert_eq!(response["result"]["stopReason"], stop, "{scenario}");
+        let quota = events.iter().find(|e| e["type"] == "quota_exhausted");
+        assert_eq!(quota.unwrap()["extra_usage"], true, "{scenario}");
+    }
+    let params = json!({ "sessionId": session, "prompt": "SCENARIO:extra-usage-paid",
+        "mode": "build", "extraUsage": true });
+    let id = daemon.request("driver/prompt", &params);
+    let (events, response) = daemon.until_response(&id);
+    assert_eq!(response["result"]["stopReason"], "completed");
+    assert_eq!(events[0]["text"], "going on");
+    assert!(events.iter().all(|e| e["type"] != "quota_exhausted"));
     assert!(daemon.close().success());
 }
 
