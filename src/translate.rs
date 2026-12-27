@@ -199,7 +199,22 @@ fn control_request(message: &Value) -> Output {
 
 fn turn_result(message: &Value) -> TurnResult {
     let usage = &message["usage"];
-    let tokens = |key: &str| usage[key].as_u64().unwrap_or(0);
+    let input_tokens = sum_tokens(
+        usage,
+        &[
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+        ],
+    );
+    let output_tokens = usage.get("output_tokens").and_then(Value::as_u64);
+    let cost_micros = cost_micros(message["total_cost_usd"].as_f64());
+    let usage_event = (input_tokens.is_some() || output_tokens.is_some() || cost_micros.is_some())
+        .then_some(AgentEvent::Usage {
+            input_tokens,
+            output_tokens,
+            cost_micros,
+        });
     TurnResult {
         is_error: message["is_error"].as_bool().unwrap_or(false),
         text: str_at(message, "result").unwrap_or_default().to_owned(),
@@ -209,14 +224,18 @@ fn turn_result(message: &Value) -> TurnResult {
         stop_reason: str_at(message, "terminal_reason")
             .or_else(|| str_at(message, "stop_reason"))
             .map(str::to_owned),
-        usage: usage.is_object().then(|| AgentEvent::Usage {
-            input_tokens: tokens("input_tokens")
-                + tokens("cache_creation_input_tokens")
-                + tokens("cache_read_input_tokens"),
-            output_tokens: tokens("output_tokens"),
-            cost_micros: cost_micros(message["total_cost_usd"].as_f64()),
-        }),
+        usage: usage_event,
     }
+}
+
+fn sum_tokens(usage: &Value, keys: &[&str]) -> Option<u64> {
+    let mut total: Option<u64> = None;
+    for key in keys {
+        if let Some(n) = usage.get(*key).and_then(Value::as_u64) {
+            total = Some(total.unwrap_or(0).saturating_add(n));
+        }
+    }
+    total
 }
 
 #[expect(
@@ -224,10 +243,10 @@ fn turn_result(message: &Value) -> TurnResult {
     clippy::cast_sign_loss,
     reason = "the value is finite, non-negative and rounded; u64 microdollars cannot overflow for any real cost"
 )]
-fn cost_micros(dollars: Option<f64>) -> u64 {
+fn cost_micros(dollars: Option<f64>) -> Option<u64> {
     match dollars {
-        Some(d) if d.is_finite() && d > 0.0 => (d * MICROS_PER_DOLLAR).round() as u64,
-        _ => 0,
+        Some(d) if d.is_finite() && d >= 0.0 => Some((d * MICROS_PER_DOLLAR).round() as u64),
+        _ => None,
     }
 }
 

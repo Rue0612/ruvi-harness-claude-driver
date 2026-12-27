@@ -20,21 +20,6 @@ pub const PLAN_TOOLS: &[&str] = &["Read", "Grep", "Glob"];
 pub const BUILD_TOOLS: &[&str] = &["Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit"];
 /// Offered by Claude Code whatever `--tools` says. It only ends the turn.
 const ALWAYS_OFFERED: &str = "EndConversation";
-/// The harness's tools that never edit a file the agent names. `shell` can,
-/// but the harness asks the user about each command.
-const HARNESS_TOOLS_WITHOUT_EDITS: &[&str] = &[
-    "collective_read_capsule",
-    "output_read",
-    "shell_cargo",
-    "shell_git",
-    "shell",
-    "verify",
-    "lsp_diagnostics",
-    "chat_read",
-    "read_slice",
-    "read_symbol",
-    "repo_map",
-];
 /// How Claude Code starts the name of an MCP tool, and separates its parts.
 const MCP_PREFIX: &str = "mcp__";
 const MCP_SEPARATOR: &str = "__";
@@ -46,11 +31,20 @@ pub struct McpServer {
     command: PathBuf,
     #[serde(default)]
     args: Vec<String>,
+    #[serde(default)]
+    non_edit_tools: Vec<String>,
+}
+
+/// Whether `tool` is a plain ASCII identifier without `__`.
+fn is_valid_tool_name(tool: &str) -> bool {
+    !tool.is_empty()
+        && !tool.contains(MCP_SEPARATOR)
+        && tool.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 impl McpServer {
-    /// Whether the name is safe inside a tool list, and the command does not
-    /// depend on a search path.
+    /// Whether the name and non-edit tool names are safe inside a tool list,
+    /// and the command does not depend on a search path.
     #[must_use]
     pub fn is_valid(&self) -> bool {
         !self.name.is_empty()
@@ -60,6 +54,10 @@ impl McpServer {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
             && self.command.is_absolute()
+            && self
+                .non_edit_tools
+                .iter()
+                .all(|tool| is_valid_tool_name(tool))
     }
 
     fn owns(&self, tool: &str) -> bool {
@@ -97,7 +95,8 @@ pub fn mcp_config(servers: &[McpServer]) -> String {
 
 /// The value of `--allowedTools`: harness tools Claude Code does not ask
 /// about, because the harness decides about each call itself. Its edit tools
-/// are among them only when edits need no question.
+/// are among them only when edits need no question. When `non_edit_tools` is
+/// empty, no unasked rules are emitted for that server (fail closed).
 #[must_use]
 pub fn unasked(servers: &[McpServer], mode: Mode, build: BuildPermissionMode) -> String {
     let edits = mode == Mode::Build && build == BuildPermissionMode::AcceptEdits;
@@ -108,7 +107,8 @@ pub fn unasked(servers: &[McpServer], mode: Mode, build: BuildPermissionMode) ->
             if edits {
                 return vec![whole];
             }
-            HARNESS_TOOLS_WITHOUT_EDITS
+            server
+                .non_edit_tools
                 .iter()
                 .map(|tool| format!("{whole}{MCP_SEPARATOR}{tool}"))
                 .collect()
@@ -158,12 +158,32 @@ pub fn outside_the_list(tools: &str) -> String {
 mod tests {
     use super::*;
 
-    fn harness() -> Vec<McpServer> {
+    fn harness_with_tools(non_edit_tools: &[&str]) -> Vec<McpServer> {
         vec![McpServer {
             name: "ruvi-harness".into(),
             command: "/opt/ruvi-harnessd".into(),
             args: vec!["mcp-bridge".into()],
+            non_edit_tools: non_edit_tools.iter().map(|t| (*t).to_owned()).collect(),
         }]
+    }
+
+    fn harness() -> Vec<McpServer> {
+        harness_with_tools(&[
+            "collective_read_capsule",
+            "output_read",
+            "shell_cargo",
+            "shell_git",
+            "shell",
+            "verify",
+            "lsp_diagnostics",
+            "chat_read",
+            "read_slice",
+            "read_symbol",
+            "repo_map",
+            "list_files",
+            "search_text",
+            "propose_team",
+        ])
     }
 
     /// Tools that run commands, reach the network or bring other tools.
@@ -220,11 +240,55 @@ mod tests {
             (Mode::Plan, BuildPermissionMode::AcceptEdits),
         ] {
             let rules = unasked(&harness(), mode, build);
-            assert!(rules.contains("__chat_read"), "{rules}");
             let rules: Vec<&str> = rules.split(',').collect();
-            assert!(rules.contains(&"mcp__ruvi-harness__shell"));
+            assert_eq!(rules.len(), 14);
+            for expected in [
+                "mcp__ruvi-harness__chat_read",
+                "mcp__ruvi-harness__shell",
+                "mcp__ruvi-harness__list_files",
+                "mcp__ruvi-harness__search_text",
+                "mcp__ruvi-harness__propose_team",
+            ] {
+                assert!(rules.contains(&expected), "missing {expected} in {rules:?}");
+            }
             assert!(!rules.contains(&"mcp__ruvi-harness"));
             assert!(!rules.iter().any(|rule| rule.contains("edit_")));
+        }
+    }
+
+    /// An empty `non_edit_tools` list fails closed by emitting no unasked rules.
+    #[test]
+    fn empty_non_edit_tools_fails_closed() {
+        let empty = harness_with_tools(&[]);
+        assert!(empty[0].is_valid());
+        assert_eq!(
+            unasked(&empty, Mode::Plan, BuildPermissionMode::AcceptEdits),
+            ""
+        );
+        assert_eq!(
+            unasked(&empty, Mode::Build, BuildPermissionMode::Default),
+            ""
+        );
+    }
+
+    /// Daemon-supplied tool names must be plain ASCII identifiers without `__`.
+    #[test]
+    fn validates_non_edit_tool_names() {
+        assert!(harness()[0].is_valid());
+        for bad in [
+            "",
+            "a__b",
+            "bad-name",
+            "read,Bash",
+            "read file",
+            "café",
+            "*",
+        ] {
+            let servers = harness_with_tools(&["read_slice", bad]);
+            assert!(
+                !servers[0].is_valid(),
+                "expected invalid tool name: {bad:?}"
+            );
         }
     }
 }
