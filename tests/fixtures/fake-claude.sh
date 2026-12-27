@@ -41,6 +41,9 @@ case "$first" in
     init '"Read","Edit","EndConversation","mcp__ruvi-harness__shell"'
     printf '{"type":"assistant","message":{"content":[{"type":"text","text":"hello"},{"type":"tool_use","name":"Read","input":{"file_path":"src/main.rs"}}]}}\n'
     result false done completed "" ;;
+  *SCENARIO:partial-usage*)
+    init '"Read"'
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"done","terminal_reason":"completed","usage":{"input_tokens":42}}\n' ;;
   *SCENARIO:permission*)
     init '"Edit"'
     printf '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"src/main.rs"},"tool_use_id":"tu-1"}}\n'
@@ -77,8 +80,12 @@ case "$first" in
     init '"Read"'
     printf '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour"},"uuid":"u","session_id":"%s"}\n' "$session"
     result true "limit reached" api_error ',"api_error_status":429' ;;
+  *SCENARIO:refused*)
+    init '"Read"'
+    result true "Refused" api_error "" ;;
   *SCENARIO:not-logged-in*)
     init '"Read"'
+    printf '{"type":"assistant","error":"authentication_failed","message":{"content":[{"type":"text","text":"Not logged in"}]}}\n'
     result true "Not logged in" api_error "" ;;
   *SCENARIO:crash-stderr*)
     init '"Read"'

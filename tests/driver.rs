@@ -136,11 +136,42 @@ fn the_harness_server_reaches_claude_code() {
     let session = daemon.open_session();
     let id = prompt(&mut daemon, &session, "SCENARIO:text", "build");
     daemon.until_response(&id);
-    let run = &daemon.claude_runs()[0];
+    let plan_id = prompt(&mut daemon, &session, "SCENARIO:text", "plan");
+    daemon.until_response(&plan_id);
+    let runs = daemon.claude_runs();
     let config = r#"--mcp-config {"mcpServers":{"ruvi-harness":{"args":["mcp-bridge"],"command":"/opt/ruvi-harnessd","type":"stdio"}}}"#;
-    assert!(run.contains(config), "{run}");
-    assert!(run.contains("--strict-mcp-config"), "{run}");
-    assert!(run.contains("--allowedTools mcp__ruvi-harness"), "{run}");
+    assert!(runs[0].contains(config), "{}", runs[0]);
+    assert!(runs[0].contains("--strict-mcp-config"), "{}", runs[0]);
+    assert!(
+        runs[0].contains("--allowedTools mcp__ruvi-harness"),
+        "{}",
+        runs[0]
+    );
+    for tool in ["list_files", "search_text", "propose_team"] {
+        let rule = format!("mcp__ruvi-harness__{tool}");
+        assert!(runs[1].contains(&rule), "plan missing {rule}: {}", runs[1]);
+    }
+    assert!(daemon.close().success());
+}
+
+/// An empty `non_edit_tools` list fails closed in plan mode by omitting
+/// `--allowedTools`.
+#[test]
+fn empty_non_edit_tools_omits_allowed_tools_in_plan_mode() {
+    let mut daemon = Daemon::start("mcp-empty", &[]);
+    let mut server = support::harness_server();
+    server["non_edit_tools"] = json!([]);
+    let open = daemon.request(
+        "driver/session_open",
+        &json!({ "taskId": "t1", "cwd": daemon.dir, "mcp_servers": [server] }),
+    );
+    let (_, response) = daemon.until_response(&open);
+    let session = response["result"]["sessionId"].as_str().unwrap().to_owned();
+    let id = prompt(&mut daemon, &session, "SCENARIO:text", "plan");
+    daemon.until_response(&id);
+    let run = &daemon.claude_runs()[0];
+    assert!(run.contains("--mcp-config"), "{run}");
+    assert!(!run.contains("--allowedTools"), "{run}");
     assert!(daemon.close().success());
 }
 
@@ -193,15 +224,30 @@ fn rate_limit_becomes_a_quota_event() {
     assert!(daemon.close().success());
 }
 
-/// Claude Code errors (such as no login) and crashes answer the prompt with
+/// Without a login the prompt gets an error of its own, so the harness can ask
+/// the user to sign in, and nothing reads as the agent's words.
+#[test]
+fn an_ended_login_answers_with_its_own_error() {
+    let mut daemon = Daemon::start("login", &[]);
+    let session = daemon.open_session();
+    let id = prompt(&mut daemon, &session, "SCENARIO:not-logged-in", "build");
+    let (events, response) = daemon.until_response(&id);
+    assert_eq!(response["error"]["code"], -32002);
+    assert_eq!(response["error"]["message"], "Claude Code: Not logged in");
+    assert!(events.iter().all(|e| e["type"] != "text_delta"));
+    assert!(daemon.close().success());
+}
+
+/// Claude Code errors and crashes answer the prompt with
 /// an error, and the driver keeps serving.
 #[test]
 fn claude_errors_answer_the_prompt() {
     let mut daemon = Daemon::start("errors", &[]);
     let session = daemon.open_session();
-    let id = prompt(&mut daemon, &session, "SCENARIO:not-logged-in", "build");
+    let id = prompt(&mut daemon, &session, "SCENARIO:refused", "build");
     let (_, response) = daemon.until_response(&id);
-    assert_eq!(response["error"]["message"], "Claude Code: Not logged in");
+    assert_eq!(response["error"]["code"], -32000);
+    assert_eq!(response["error"]["message"], "Claude Code: Refused");
     let id = prompt(&mut daemon, &session, "SCENARIO:crash", "build");
     let (_, response) = daemon.until_response(&id);
     let crash_msg = response["error"]["message"].as_str().unwrap();
@@ -313,13 +359,18 @@ fn bad_requests_get_errors() {
     );
     assert_eq!(daemon.until_response(&id).1["error"]["code"], -32602);
     for (key, value) in [
-        ("name", "evil,Bash"),
-        ("name", "a__b"),
-        ("name", ""),
-        ("command", "ruvi-harnessd"),
+        ("name", json!("evil,Bash")),
+        ("name", json!("a__b")),
+        ("name", json!("")),
+        ("command", json!("ruvi-harnessd")),
+        ("non_edit_tools", json!([""])),
+        ("non_edit_tools", json!(["a__b"])),
+        ("non_edit_tools", json!(["bad-tool"])),
+        ("non_edit_tools", json!(["read,Bash"])),
+        ("non_edit_tools", json!(["café"])),
     ] {
         let mut server = support::harness_server();
-        server[key] = json!(value);
+        server[key] = value.clone();
         let id = daemon.request(
             "driver/session_open",
             &json!({ "taskId": "t", "cwd": daemon.dir, "mcp_servers": [server] }),
@@ -350,5 +401,20 @@ fn usage_carries_the_cost_of_the_turn_not_of_the_session() {
         .collect();
     // Totals are 0.25, 1.00 and 2.25 dollars.
     assert_eq!(costs, [json!(250_000), json!(750_000), json!(1_250_000)]);
+    assert!(daemon.close().success());
+}
+
+/// Absent usage and cost figures are omitted on the wire instead of zeroed.
+#[test]
+fn absent_usage_fields_are_omitted_on_the_wire() {
+    let mut daemon = Daemon::start("partial-usage", &[]);
+    let session = daemon.open_session();
+    let id = prompt(&mut daemon, &session, "SCENARIO:partial-usage", "build");
+    let (events, _) = daemon.until_response(&id);
+    let usage = events
+        .iter()
+        .find(|event| event["type"] == "usage")
+        .expect("no usage event");
+    assert_eq!(usage, &json!({ "type": "usage", "input_tokens": 42 }));
     assert!(daemon.close().success());
 }

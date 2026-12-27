@@ -10,16 +10,19 @@
 mod stdout;
 
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::hash::{BuildHasher, RandomState};
+use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs, process, thread};
 
 use serde::Serialize;
 use serde_json::Value;
 
-use self::stdout::{StdoutCapture, is_valid_link};
+use self::stdout::{MAX_LINK_BYTES, StdoutCapture, is_valid_link};
 use crate::options::Options;
 use crate::stderr_capture::{
     STDERR_DRAIN_TIMEOUT, StderrCapture, format_unexpected_exit, spawn_error,
@@ -35,6 +38,8 @@ const POLL: Duration = Duration::from_millis(50);
 const URL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Grace period to prefer the `BROWSER` hook over a fallback URL seen on stdout.
 const BROWSER_HOOK_GRACE: Duration = Duration::from_millis(500);
+/// Maximum attempts to create a unique private handoff directory.
+const MAX_DIR_ATTEMPTS: u32 = 64;
 
 /// What `sign-in` is asked to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,10 +151,15 @@ fn output(options: &Options, args: &[&str]) -> Result<CommandOutput, String> {
 /// Runs Claude Code's own sign-in, and reports its page as soon as it wants
 /// to open it. Claude Code gets the answer from the browser by itself.
 fn start(options: &Options, out: &mut impl Write) -> Result<(), String> {
+    let dir = create_link_dir().map_err(|err| err.to_string())?;
+    let result = start_in_dir(options, &dir, out);
+    let _ = fs::remove_dir_all(&dir);
+    result
+}
+
+fn start_in_dir(options: &Options, dir: &Path, out: &mut impl Write) -> Result<(), String> {
     let this = env::current_exe().map_err(|err| err.to_string())?;
-    let link = env::temp_dir().join(format!("sign-in-link-{}", process::id()));
-    let _ = fs::remove_file(&link);
-    let _ = fs::remove_file(link.with_extension("part"));
+    let link = dir.join("link");
     let mut child = Command::new(&options.claude)
         .args(["auth", "login", "--claudeai"])
         .env(BROWSER_ENV, this)
@@ -172,8 +182,6 @@ fn start(options: &Options, out: &mut impl Write) -> Result<(), String> {
         let _ = child.kill();
         let _ = child.wait();
     }
-    let _ = fs::remove_file(&link);
-    let _ = fs::remove_file(link.with_extension("part"));
     let status = match ended {
         Ok(status) => status,
         Err(err) => {
@@ -195,6 +203,37 @@ fn start(options: &Options, out: &mut impl Write) -> Result<(), String> {
     Err(format_unexpected_exit(what, Some(status), &stderr))
 }
 
+fn create_link_dir() -> io::Result<PathBuf> {
+    create_link_dir_in(&env::temp_dir())
+}
+
+fn create_link_dir_in(base: &Path) -> io::Result<PathBuf> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    let pid = process::id();
+    for attempt in 0..MAX_DIR_ATTEMPTS {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let hi = RandomState::new().hash_one((pid, nanos, attempt, 0_u8));
+        let lo = RandomState::new().hash_one((pid, nanos, attempt, 1_u8));
+        let path = base.join(format!(
+            "ruvi-sign-in-{pid}-{nanos:x}-{hi:016x}{lo:016x}-{attempt}"
+        ));
+        match builder.create(&path) {
+            Ok(()) => return Ok(path),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not create a unique sign-in directory",
+    ))
+}
+
 fn follow(
     child: &mut Child,
     link: &Path,
@@ -210,7 +249,7 @@ fn follow(
     let mut fallback_seen_at: Option<Instant> = None;
     loop {
         if !told {
-            if let Some(url) = read_valid_link(link) {
+            if let Some(url) = read_link(link).map_err(|err| err.to_string())? {
                 say(out, &Report::Open(url))?;
                 told = true;
             } else if let Some(url) = stdout.and_then(StdoutCapture::fallback_url) {
@@ -250,7 +289,7 @@ fn emit_final_link(
     stdout: Option<&StdoutCapture>,
     out: &mut impl Write,
 ) -> Result<(), String> {
-    if let Some(url) = read_valid_link(link) {
+    if let Some(url) = read_link(link).map_err(|err| err.to_string())? {
         return say(out, &Report::Open(url));
     }
     if let Some(capture) = stdout {
@@ -262,10 +301,29 @@ fn emit_final_link(
     Ok(())
 }
 
-fn read_valid_link(link: &Path) -> Option<String> {
-    fs::read_to_string(link)
-        .ok()
-        .filter(|url| is_valid_link(url))
+fn validate_link_url(url: &str) -> io::Result<()> {
+    if !is_valid_link(url) {
+        return Err(io::Error::other("not an address to sign in at"));
+    }
+    Ok(())
+}
+
+fn read_link(link: &Path) -> io::Result<Option<String>> {
+    let file = match fs::File::open(link) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let mut buf = Vec::new();
+    let max_bytes = u64::try_from(MAX_LINK_BYTES).unwrap_or(u64::MAX);
+    file.take(max_bytes + 1).read_to_end(&mut buf)?;
+    if buf.len() > MAX_LINK_BYTES {
+        return Err(io::Error::other("not an address to sign in at"));
+    }
+    let url =
+        String::from_utf8(buf).map_err(|_| io::Error::other("not an address to sign in at"))?;
+    validate_link_url(&url)?;
+    Ok(Some(url))
 }
 
 /// When Claude Code started this program as its browser, leaves the address
@@ -279,11 +337,87 @@ pub fn act_as_browser(args: &[OsString]) -> Option<io::Result<()>> {
 }
 
 fn leave_link(link: &Path, url: &str) -> io::Result<()> {
-    if !is_valid_link(url) {
-        return Err(io::Error::other("not an address to sign in at"));
-    }
+    validate_link_url(url)?;
     // Renamed into place, so the driver never reads half of it.
     let part = link.with_extension("part");
-    fs::write(&part, url)?;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut file = opts.open(&part)?;
+    file.write_all(url.as_bytes())?;
+    drop(file);
     fs::rename(&part, link)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_link_url_checks_scheme_and_length() {
+        assert!(validate_link_url("https://example.com/sign-in").is_ok());
+        let max_url = format!("https://{}", "a".repeat(MAX_LINK_BYTES - "https://".len()));
+        assert!(validate_link_url(&max_url).is_ok());
+
+        let too_long = format!("{max_url}a");
+        assert!(validate_link_url(&too_long).is_err());
+        assert!(validate_link_url("http://example.com/sign-in").is_err());
+        assert!(validate_link_url("file:///etc/passwd").is_err());
+        assert!(validate_link_url("").is_err());
+    }
+
+    #[test]
+    fn read_link_handles_missing_valid_and_invalid_files() {
+        let dir = create_link_dir().unwrap();
+        let link = dir.join("link");
+
+        assert_eq!(read_link(&link).unwrap(), None);
+
+        let legit = "https://example.com/sign-in?state=ok";
+        leave_link(&link, legit).unwrap();
+        assert_eq!(read_link(&link).unwrap().as_deref(), Some(legit));
+
+        fs::write(&link, "http://marker.invalid/injected").unwrap();
+        assert!(read_link(&link).is_err());
+
+        let oversized = format!("https://{}", "b".repeat(MAX_LINK_BYTES + 100));
+        fs::write(&link, oversized).unwrap();
+        assert!(read_link(&link).is_err());
+
+        fs::write(&link, [0xff_u8, 0xfe, 0xfd]).unwrap();
+        assert!(read_link(&link).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn leave_link_refuses_preexisting_part_file() {
+        let dir = create_link_dir().unwrap();
+        let link = dir.join("link");
+        let part = link.with_extension("part");
+        fs::write(&part, "preexisting").unwrap();
+
+        let err = leave_link(&link, "https://example.com/sign-in").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_dir_and_link_have_restrictive_modes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = create_link_dir().unwrap();
+        let dir_mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "dir mode was {dir_mode:o}");
+
+        let link = dir.join("link");
+        leave_link(&link, "https://example.com/sign-in").unwrap();
+        let file_mode = fs::metadata(&link).unwrap().permissions().mode() & 0o777;
+        assert_eq!(file_mode, 0o600, "file mode was {file_mode:o}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

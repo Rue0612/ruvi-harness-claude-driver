@@ -38,7 +38,7 @@ Runs **Claude Code** as an agent in [ruvi-harness](https://github.com/Rue0612/ru
 2. Run `ruvi --sync`. It also downloads Claude Code (about 330 MB), and looks for a newer one each time. It needs `gpgv`, from GnuPG.
 3. Open `:harness`, press `<Esc>` and `s`, and sign in with your Claude plan, in your browser.
 
-The agent can reach only `api.anthropic.com`. It reads the agents' login, but can't change it or its own settings. These defaults are in [`ruvi-sidecar.toml`](./ruvi-sidecar.toml), and a key you write in the agent's table replaces one.
+The agent can reach only `api.anthropic.com`. Claude Code uses the agents' login, but can't change it or its own settings, and its file tools can't open the login, even if you say yes. These defaults are in [`ruvi-sidecar.toml`](./ruvi-sidecar.toml), and a key you write in the agent's table replaces one.
 
 Releases have binaries for Linux and macOS, x86_64 and aarch64.
 
@@ -84,6 +84,8 @@ They go in the agent's `args`.
 | `status` | `claude auth status`, which also renews a login about to end | `{"account": {"name", "plan", "endsAt"}}`, or `{"account": null}` |
 | `start` | `claude auth login` | `{"open": "https://..."}`, the page where you sign in, then the account |
 | `end` | `claude auth logout` | `{"account": null}` |
+
+When Claude Code has no login that works during a turn, the prompt is answered with the error code `-32002`, and the harness asks you to sign in again.
 
 A step that fails says why on stderr. The browser must be on the same computer, because Claude Code waits for its answer on `localhost`.
 

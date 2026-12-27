@@ -20,18 +20,22 @@ pub struct CostMeter {
 impl CostMeter {
     /// The cost of the turn whose result reported `reported_micros`, from
     /// Claude Code `version`. An unknown version is read as a per-turn figure,
-    /// which can only count too much.
-    pub fn turn_cost(&mut self, reported_micros: u64, version: Option<&str>) -> u64 {
-        // A result without a figure must not forget the total so far.
-        if reported_micros == 0 || !version.is_some_and(is_running_total) {
-            return reported_micros;
+    /// which can only count too much. Absent figures stay `None` and do not
+    /// forget the running total so far.
+    pub fn turn_cost(
+        &mut self,
+        reported_micros: Option<u64>,
+        version: Option<&str>,
+    ) -> Option<u64> {
+        let reported = reported_micros?;
+        // A zero figure must not forget the total so far.
+        if reported == 0 || !version.is_some_and(is_running_total) {
+            return Some(reported);
         }
         // A total below the last one means Claude Code started over.
-        let turn = reported_micros
-            .checked_sub(self.total_micros)
-            .unwrap_or(reported_micros);
-        self.total_micros = reported_micros;
-        turn
+        let turn = reported.checked_sub(self.total_micros).unwrap_or(reported);
+        self.total_micros = reported;
+        Some(turn)
     }
 }
 
@@ -56,9 +60,21 @@ mod tests {
     fn running_totals_become_turn_costs() {
         for version in ["2.1.277", "2.1.346", "2.2.0", "3.0.0-beta.1"] {
             let mut meter = CostMeter::default();
-            assert_eq!(meter.turn_cost(100, Some(version)), 100, "{version}");
-            assert_eq!(meter.turn_cost(130, Some(version)), 30, "{version}");
-            assert_eq!(meter.turn_cost(130, Some(version)), 0, "{version}");
+            assert_eq!(
+                meter.turn_cost(Some(100), Some(version)),
+                Some(100),
+                "{version}"
+            );
+            assert_eq!(
+                meter.turn_cost(Some(130), Some(version)),
+                Some(30),
+                "{version}"
+            );
+            assert_eq!(
+                meter.turn_cost(Some(130), Some(version)),
+                Some(0),
+                "{version}"
+            );
         }
     }
 
@@ -67,20 +83,30 @@ mod tests {
     fn older_and_unknown_releases_are_passed_through() {
         for version in [Some("2.1.276"), Some("1.9.999"), Some("new"), None] {
             let mut meter = CostMeter::default();
-            assert_eq!(meter.turn_cost(100, version), 100, "{version:?}");
-            assert_eq!(meter.turn_cost(130, version), 130, "{version:?}");
+            assert_eq!(
+                meter.turn_cost(Some(100), version),
+                Some(100),
+                "{version:?}"
+            );
+            assert_eq!(
+                meter.turn_cost(Some(130), version),
+                Some(130),
+                "{version:?}"
+            );
+            assert_eq!(meter.turn_cost(None, version), None, "{version:?}");
         }
     }
 
-    /// A lower total is a fresh count, and a missing figure keeps the total.
+    /// A lower total is a fresh count, and a missing or zero figure keeps the total.
     #[test]
     fn restarts_and_missing_figures_never_undercount() {
         let mut meter = CostMeter::default();
         let version = Some("2.1.346");
-        assert_eq!(meter.turn_cost(100, version), 100);
-        assert_eq!(meter.turn_cost(0, version), 0);
-        assert_eq!(meter.turn_cost(120, version), 20);
-        assert_eq!(meter.turn_cost(50, version), 50);
-        assert_eq!(meter.turn_cost(60, version), 10);
+        assert_eq!(meter.turn_cost(Some(100), version), Some(100));
+        assert_eq!(meter.turn_cost(None, version), None);
+        assert_eq!(meter.turn_cost(Some(0), version), Some(0));
+        assert_eq!(meter.turn_cost(Some(120), version), Some(20));
+        assert_eq!(meter.turn_cost(Some(50), version), Some(50));
+        assert_eq!(meter.turn_cost(Some(60), version), Some(10));
     }
 }

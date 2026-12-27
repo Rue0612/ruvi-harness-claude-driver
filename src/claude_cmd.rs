@@ -26,6 +26,11 @@ const BASE_ARGS: &[&str] = &[
     // Only the harness's MCP server, given on the command line; never the
     // worktree's `.mcp.json`.
     "--strict-mcp-config",
+    // The login is for Claude Code itself. Its file tools, and files named
+    // with `@` in a prompt, never open it, not even if the user says yes. The
+    // rule also covers links to the file and what they lead to.
+    "--disallowedTools",
+    "Read(~/.claude/.credentials.json)",
 ];
 
 /// Routes every permission prompt to the driver as a `can_use_tool` control
@@ -119,7 +124,9 @@ pub fn turn_args(options: &Options, spec: &TurnSpec<'_>) -> Vec<OsString> {
             "--mcp-config".into(),
             tools::mcp_config(spec.servers).into(),
         ]);
-        args.extend(["--allowedTools".into(), unasked.into()]);
+        if !unasked.is_empty() {
+            args.extend(["--allowedTools".into(), unasked.into()]);
+        }
     }
     args.extend([
         "--tools".into(),
@@ -201,6 +208,28 @@ mod tests {
         assert!(window(&args, ["--permission-mode", "default"]));
     }
 
+    /// Every run, whatever the mode, keeps the login from the file tools. The
+    /// file is the one the sidecar names as the agent's login.
+    #[test]
+    fn no_run_opens_the_login() {
+        let rule = "Read(~/.claude/.credentials.json)";
+        let sidecar = include_str!("../ruvi-sidecar.toml");
+        assert!(sidecar.contains("target = \".claude/.credentials.json\""));
+        let mut runs = vec![strings(&probe_args())];
+        for mode in [Mode::Plan, Mode::Build] {
+            let spec = TurnSpec {
+                session: SessionFlag::Resume("x"),
+                model: None,
+                mode,
+                servers: &[],
+            };
+            runs.push(strings(&turn_args(&Options::default(), &spec)));
+        }
+        for args in runs {
+            assert!(window(&args, ["--disallowedTools", rule]), "{args:?}");
+        }
+    }
+
     /// No turn may skip the harness's permission prompts.
     #[test]
     fn never_bypasses_permissions() {
@@ -255,5 +284,27 @@ mod tests {
         ] {
             assert!(!valid_model_name(bad), "expected rejected model: {bad:?}");
         }
+    }
+
+    /// When a server lists no `non_edit_tools`, plan mode omits `--allowedTools`
+    /// rather than passing an empty flag value.
+    #[test]
+    fn empty_non_edit_tools_omits_allowed_tools_flag() {
+        let server: McpServer = serde_json::from_value(serde_json::json!({
+            "name": "ruvi-harness",
+            "command": "/opt/ruvi-harnessd",
+            "args": ["mcp-bridge"],
+        }))
+        .unwrap();
+        let servers = [server];
+        let spec = TurnSpec {
+            session: SessionFlag::Create("id-1"),
+            model: None,
+            mode: Mode::Plan,
+            servers: &servers,
+        };
+        let args = strings(&turn_args(&Options::default(), &spec));
+        assert!(args.contains(&"--mcp-config".to_owned()));
+        assert!(!args.contains(&"--allowedTools".to_owned()));
     }
 }
