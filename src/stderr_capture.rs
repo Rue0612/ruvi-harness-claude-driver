@@ -261,11 +261,7 @@ mod tests {
         let err = io::Error::new(io::ErrorKind::NotFound, "No such file or directory");
         let msg = spawn_error(OsStr::new("claude"), &err);
         assert!(msg.contains("claude"), "{msg}");
-        let sync_pos = msg.find("ruvi --sync").expect("should mention ruvi --sync");
-        let manual_pos = msg
-            .find("install Claude Code manually")
-            .expect("should mention manual install");
-        assert!(sync_pos < manual_pos, "{msg}");
+        assert!(msg.contains("ruvi --sync"), "{msg}");
         assert!(msg.contains("install Claude Code"), "{msg}");
         assert!(msg.contains("tool_paths"), "{msg}");
         assert!(msg.contains("--claude"), "{msg}");

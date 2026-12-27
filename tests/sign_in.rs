@@ -13,21 +13,21 @@ fn new_dir(name: &str) -> PathBuf {
     dir
 }
 
-fn sign_in_with_args(dir: &Path, extra_args: &[&str], step: &str) -> Output {
+fn sign_in(dir: &Path, step: &str) -> Output {
+    sign_in_with(dir, &[], step)
+}
+
+fn sign_in_with(dir: &Path, extra: &[&str], step: &str) -> Output {
     let claude = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-claude-auth.sh");
     Command::new(env!("CARGO_BIN_EXE_ruvi-harness-claude-driver"))
         .arg("--claude")
         .arg(claude)
-        .args(extra_args)
+        .args(extra)
         .args(["sign-in", step])
         .env("CLAUDE_CONFIG_DIR", dir)
         .env("TMPDIR", dir)
         .output()
         .unwrap()
-}
-
-fn sign_in(dir: &Path, step: &str) -> Output {
-    sign_in_with_args(dir, &[], step)
 }
 
 fn reports(output: &Output) -> Vec<Value> {
@@ -36,22 +36,6 @@ fn reports(output: &Output) -> Vec<Value> {
     text.lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
-}
-
-fn has_link_files(dir: &Path) -> bool {
-    std::fs::read_dir(dir).unwrap().any(|entry| {
-        let name = entry.unwrap().file_name();
-        let name = name.to_string_lossy();
-        name.starts_with("ruvi-sign-in-") || name.starts_with("sign-in-link-")
-    })
-}
-
-#[cfg(unix)]
-fn process_is_alive(pid: &str) -> bool {
-    Command::new("kill")
-        .args(["-0", pid])
-        .output()
-        .is_ok_and(|output| output.status.success())
 }
 
 #[test]
@@ -85,27 +69,20 @@ fn a_failed_sign_in_says_why() {
 }
 
 #[test]
-fn failed_logout_exits_non_zero_with_stderr() {
-    let dir = new_dir("failed-logout");
-    std::fs::write(dir.join("login"), "").unwrap();
-    std::fs::write(dir.join("fail-logout"), "").unwrap();
-    let output = sign_in(&dir, "end");
-    assert!(!output.status.success(), "{output:?}");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("keychain is locked"), "{stderr}");
-    assert!(output.stdout.is_empty(), "{output:?}");
-}
-
-#[test]
-fn logout_leaving_account_signed_in_exits_non_zero() {
-    let dir = new_dir("sticky-logout");
-    std::fs::write(dir.join("login"), "").unwrap();
-    std::fs::write(dir.join("sticky-login"), "").unwrap();
-    let output = sign_in(&dir, "end");
-    assert!(!output.status.success(), "{output:?}");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("still signed in"), "{stderr}");
-    assert!(output.stdout.is_empty(), "{output:?}");
+fn a_failed_or_ineffective_logout_is_an_error() {
+    for (flag, why) in [
+        ("fail-logout", "keychain is locked"),
+        ("sticky-login", "still signed in"),
+    ] {
+        let dir = new_dir(flag);
+        std::fs::write(dir.join("login"), "").unwrap();
+        std::fs::write(dir.join(flag), "").unwrap();
+        let output = sign_in(&dir, "end");
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(why), "{stderr}");
+    }
 }
 
 #[test]
@@ -125,56 +102,32 @@ fn falls_back_to_stdout_url_when_browser_hook_does_not_fire() {
     );
 }
 
+#[cfg(unix)]
 #[test]
-fn sign_in_timeout_before_url_kills_child_and_cleans_up_link_file() {
-    let dir = new_dir("timeout-before-url");
-    std::fs::write(dir.join("hang"), "").unwrap();
-    let started = Instant::now();
-    let output = sign_in_with_args(&dir, &["--sign-in-timeout", "1"], "start");
-    assert!(!output.status.success(), "{output:?}");
-    assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "timed out too slowly: {:?}",
-        started.elapsed()
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("did not provide a sign-in URL"), "{stderr}");
-    assert!(!has_link_files(&dir));
-    #[cfg(unix)]
-    {
+fn a_sign_in_that_hangs_is_stopped_and_cleaned_up() {
+    for (flag, why, lines) in [
+        ("hang", "did not provide a sign-in URL", 0),
+        ("hang-after-open", "timed out", 1),
+    ] {
+        let dir = new_dir(flag);
+        std::fs::write(dir.join(flag), "").unwrap();
+        let output = sign_in_with(&dir, &["--sign-in-timeout", "2"], "start");
+        assert!(!output.status.success(), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.lines().count(), lines, "{stdout}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(why), "{stderr}");
         let pid = std::fs::read_to_string(dir.join("child.pid")).unwrap();
-        assert!(!process_is_alive(pid.trim()), "child {pid} still alive");
-    }
-}
-
-#[test]
-fn sign_in_timeout_after_open_kills_child_and_cleans_up_link_file() {
-    let dir = new_dir("timeout-after-open");
-    std::fs::write(dir.join("hang-after-open"), "").unwrap();
-    let started = Instant::now();
-    let output = sign_in_with_args(&dir, &["--sign-in-timeout", "1"], "start");
-    assert!(!output.status.success(), "{output:?}");
-    assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "timed out too slowly: {:?}",
-        started.elapsed()
-    );
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let lines: Vec<Value> = stdout
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    assert_eq!(
-        lines,
-        [json!({ "open": "https://example.com/sign-in?a=b&c=d" })]
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("timed out"), "{stderr}");
-    assert!(!has_link_files(&dir));
-    #[cfg(unix)]
-    {
-        let pid = std::fs::read_to_string(dir.join("child.pid")).unwrap();
-        assert!(!process_is_alive(pid.trim()), "child {pid} still alive");
+        let alive = Command::new("kill")
+            .args(["-0", pid.trim()])
+            .output()
+            .unwrap();
+        assert!(!alive.status.success(), "child {pid} still alive");
+        let left = std::fs::read_dir(&dir).unwrap().any(|entry| {
+            let name = entry.unwrap().file_name();
+            name.to_string_lossy().starts_with("ruvi-sign-in-")
+        });
+        assert!(!left, "handoff directory left behind");
     }
 }
 

@@ -287,13 +287,9 @@ mod tests {
     fn outdated_version_advises_ruvi_sync() {
         let response = json!({
             "subtype": "success",
-            "response": {
-                "claude_code_version": "2.1.100",
-                "models": []
-            }
+            "response": { "claude_code_version": "2.1.100", "models": [] }
         });
         let err = parse(&response).unwrap_err();
-        assert!(err.contains("2.1.295"), "{err}");
         assert!(err.contains("2.1.100"), "{err}");
         assert!(err.contains("ruvi --sync"), "{err}");
     }

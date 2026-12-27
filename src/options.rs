@@ -16,7 +16,8 @@ pub const DEFAULT_CLAUDE: &str = "claude";
 pub const DEFAULT_PROVIDER_ID: &str = "claude";
 /// Default permission mode for `build` turns.
 pub const DEFAULT_BUILD_PERMISSION_MODE: BuildPermissionMode = BuildPermissionMode::AcceptEdits;
-/// Default overall timeout for `sign-in start` (below `ruvi-harnessd`'s 10-minute cap).
+
+/// Default limit for the whole of `sign-in start`.
 pub const DEFAULT_SIGN_IN_TIMEOUT: Duration = Duration::from_secs(9 * 60);
 
 /// Usage text printed by `--help`.
@@ -34,7 +35,7 @@ Options:
   --provider-id <id>               Provider id in quota events (default: claude)
   --build-permission-mode <mode>   Permission mode for build turns: acceptEdits or default
                                    (default: acceptEdits)
-  --sign-in-timeout <seconds>      Overall timeout for `sign-in start` in seconds (default: 540)
+  --sign-in-timeout <seconds>      Time limit for `sign-in start` (default: 540)
   -h, --help                       Print this help
   -V, --version                    Print the version
 ";
@@ -69,7 +70,7 @@ pub struct Options {
     pub provider_id: String,
     /// Permission mode for `build` turns.
     pub build_permission_mode: BuildPermissionMode,
-    /// Overall timeout for `sign-in start`.
+    /// Time limit for `sign-in start`.
     pub sign_in_timeout: Duration,
 }
 
@@ -168,13 +169,13 @@ fn text_value(flag: &str, next: Option<OsString>) -> Result<String, UsageError> 
 }
 
 fn parse_seconds(flag: &str, next: Option<OsString>) -> Result<Duration, UsageError> {
-    let raw = text_value(flag, next)?;
-    let secs: u64 = raw
-        .parse()
+    // `u32` keeps any deadline within what the clock can hold.
+    text_value(flag, next)?
+        .parse::<u32>()
         .ok()
         .filter(|&secs| secs > 0)
-        .ok_or_else(|| UsageError(format!("{flag} must be a positive number of seconds")))?;
-    Ok(Duration::from_secs(secs))
+        .map(|secs| Duration::from_secs(secs.into()))
+        .ok_or_else(|| UsageError(format!("{flag} must be a positive number of seconds")))
 }
 
 #[cfg(test)]
@@ -220,6 +221,7 @@ mod tests {
             &["--sign-in-timeout", "0"],
             &["--sign-in-timeout", "-5"],
             &["--sign-in-timeout", "abc"],
+            &["--sign-in-timeout", "18446744073709551615"],
         ] {
             assert!(parse(args(bad)).is_err(), "{bad:?}");
         }

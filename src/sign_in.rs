@@ -34,8 +34,8 @@ const BROWSER_ENV: &str = "BROWSER";
 const LINK_ENV: &str = "RUVI_SIGN_IN_LINK";
 /// How often the driver looks for the address and for the end of the login.
 const POLL: Duration = Duration::from_millis(50);
-/// Longest wait for Claude Code to emit a sign-in URL before giving up.
-const URL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longest wait for Claude Code to ask for the sign-in page.
+const URL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Grace period to prefer the `BROWSER` hook over a fallback URL seen on stdout.
 const BROWSER_HOOK_GRACE: Duration = Duration::from_millis(500);
 /// Maximum attempts to create a unique private handoff directory.
@@ -74,10 +74,11 @@ struct Account {
     ends_at: Option<Value>,
 }
 
-/// Result of a short-lived `claude` subprocess invocation.
+/// What one short `claude` command left behind.
 struct CommandOutput {
     status: ExitStatus,
     stdout: Vec<u8>,
+    /// How to describe it if that is of no use.
     failure: String,
 }
 
@@ -131,7 +132,7 @@ fn account(options: &Options) -> Result<Option<Account>, String> {
     }))
 }
 
-/// What `claude args` prints, its exit status, and how to describe a failure.
+/// Runs `claude args` and collects what it leaves.
 fn output(options: &Options, args: &[&str]) -> Result<CommandOutput, String> {
     let out = Command::new(&options.claude)
         .args(args)
@@ -182,23 +183,14 @@ fn start_in_dir(options: &Options, dir: &Path, out: &mut impl Write) -> Result<(
         let _ = child.kill();
         let _ = child.wait();
     }
-    let status = match ended {
-        Ok(status) => status,
-        Err(err) => {
-            let stderr = stderr.map_or_else(String::new, |s| s.finish(STDERR_DRAIN_TIMEOUT));
-            if let Some(capture) = stdout {
-                capture.wait_done(STDERR_DRAIN_TIMEOUT);
-            }
-            return Err(format_unexpected_exit(&err, None, &stderr));
-        }
-    };
     if let Some(capture) = stdout {
         capture.wait_done(STDERR_DRAIN_TIMEOUT);
     }
-    if status.success() {
+    if ended.as_ref().is_ok_and(ExitStatus::success) {
         return Ok(());
     }
     let stderr = stderr.map_or_else(String::new, |s| s.finish(STDERR_DRAIN_TIMEOUT));
+    let status = ended.map_err(|err| format_unexpected_exit(&err, None, &stderr))?;
     let what = "Claude Code could not sign in";
     Err(format_unexpected_exit(what, Some(status), &stderr))
 }
@@ -238,46 +230,47 @@ fn follow(
     child: &mut Child,
     link: &Path,
     stdout: Option<&StdoutCapture>,
-    overall_timeout: Duration,
+    timeout: Duration,
     out: &mut impl Write,
 ) -> Result<ExitStatus, String> {
     let started = Instant::now();
-    let url_timeout = URL_DISCOVERY_TIMEOUT.min(overall_timeout);
-    let url_deadline = started + url_timeout;
-    let overall_deadline = started + overall_timeout;
+    let url_timeout = URL_TIMEOUT.min(timeout);
     let mut told = false;
     let mut fallback_seen_at: Option<Instant> = None;
     loop {
+        // Asked before reading, so an address left just before the exit counts.
+        let ended = child.try_wait().map_err(|err| err.to_string())?;
         if !told {
             if let Some(url) = read_link(link).map_err(|err| err.to_string())? {
                 say(out, &Report::Open(url))?;
                 told = true;
-            } else if let Some(url) = stdout.and_then(StdoutCapture::fallback_url) {
+            } else if ended.is_none()
+                && let Some(url) = stdout.and_then(StdoutCapture::fallback_url)
+            {
                 let seen_at = *fallback_seen_at.get_or_insert_with(Instant::now);
-                let now = Instant::now();
-                if now >= seen_at + BROWSER_HOOK_GRACE || now >= url_deadline {
+                if seen_at.elapsed() >= BROWSER_HOOK_GRACE || started.elapsed() >= url_timeout {
                     say(out, &Report::Open(url))?;
                     told = true;
                 }
             }
         }
-        if let Some(status) = child.try_wait().map_err(|err| err.to_string())? {
+        if let Some(status) = ended {
             if !told {
                 emit_final_link(link, stdout, out)?;
             }
             return Ok(status);
         }
-        let now = Instant::now();
-        if !told && now >= url_deadline {
+        let waited = started.elapsed();
+        if !told && waited >= url_timeout {
             return Err(format!(
                 "Claude Code did not provide a sign-in URL within {}s",
                 url_timeout.as_secs()
             ));
         }
-        if now >= overall_deadline {
+        if waited >= timeout {
             return Err(format!(
                 "Claude Code sign-in timed out after {}s",
-                overall_timeout.as_secs()
+                timeout.as_secs()
             ));
         }
         thread::sleep(POLL);
@@ -365,6 +358,10 @@ mod tests {
         assert!(validate_link_url("http://example.com/sign-in").is_err());
         assert!(validate_link_url("file:///etc/passwd").is_err());
         assert!(validate_link_url("").is_err());
+        assert!(validate_link_url("https://").is_err());
+        assert!(validate_link_url("https://a b").is_err());
+        assert!(validate_link_url("https://a\x07b").is_err());
+        assert!(validate_link_url("https://a\u{202e}b").is_err());
     }
 
     #[test]

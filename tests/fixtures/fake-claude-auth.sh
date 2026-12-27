@@ -1,12 +1,12 @@
 #!/bin/sh
 # Stand-in for `claude auth` in tests. The login is the file `login` in
-# $CLAUDE_CONFIG_DIR. Flag files in $CLAUDE_CONFIG_DIR control error paths:
-#   fail             - `auth login` fails with stderr after opening browser
-#   fail-logout      - `auth logout` fails with stderr and exit 1
-#   sticky-login     - `auth logout` exits 0 without removing `login`
-#   no-browser       - `auth login` prints manual URL without calling $BROWSER
-#   hang             - `auth login` sleeps without printing a URL or calling $BROWSER
-#   hang-after-open  - `auth login` calls $BROWSER, then sleeps
+# $CLAUDE_CONFIG_DIR. Other files there pick an error path:
+#   fail             `auth login` fails after opening the browser
+#   fail-logout      `auth logout` fails
+#   sticky-login     `auth logout` succeeds but keeps the login
+#   no-browser       `auth login` prints manual URL without opening the browser
+#   hang             `auth login` waits without opening the browser
+#   hang-after-open  `auth login` opens the browser, then waits
 login="$CLAUDE_CONFIG_DIR/login"
 case "$*" in
   "auth status --json")
