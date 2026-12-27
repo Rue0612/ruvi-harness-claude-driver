@@ -26,6 +26,11 @@ const BASE_ARGS: &[&str] = &[
     // Only the harness's MCP server, given on the command line; never the
     // worktree's `.mcp.json`.
     "--strict-mcp-config",
+    // The login is for Claude Code itself. Its file tools, and files named
+    // with `@` in a prompt, never open it, not even if the user says yes. The
+    // rule also covers links to the file and what they lead to.
+    "--disallowedTools",
+    "Read(~/.claude/.credentials.json)",
 ];
 
 /// Routes every permission prompt to the driver as a `can_use_tool` control
@@ -199,6 +204,28 @@ mod tests {
         assert!(window(&args, ["--resume", "id-1"]));
         assert!(window(&args, ["--tools", "Read,Grep,Glob"]));
         assert!(window(&args, ["--permission-mode", "default"]));
+    }
+
+    /// Every run, whatever the mode, keeps the login from the file tools. The
+    /// file is the one the sidecar names as the agent's login.
+    #[test]
+    fn no_run_opens_the_login() {
+        let rule = "Read(~/.claude/.credentials.json)";
+        let sidecar = include_str!("../ruvi-sidecar.toml");
+        assert!(sidecar.contains("target = \".claude/.credentials.json\""));
+        let mut runs = vec![strings(&probe_args())];
+        for mode in [Mode::Plan, Mode::Build] {
+            let spec = TurnSpec {
+                session: SessionFlag::Resume("x"),
+                model: None,
+                mode,
+                servers: &[],
+            };
+            runs.push(strings(&turn_args(&Options::default(), &spec)));
+        }
+        for args in runs {
+            assert!(window(&args, ["--disallowedTools", rule]), "{args:?}");
+        }
     }
 
     /// No turn may skip the harness's permission prompts.

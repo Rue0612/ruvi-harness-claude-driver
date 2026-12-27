@@ -38,7 +38,7 @@ Runs **Claude Code** as an agent in [ruvi-harness](https://github.com/Rue0612/ru
 2. Run `ruvi --sync`. It also downloads Claude Code (about 330 MB), and looks for a newer one each time. It needs `gpgv`, from GnuPG.
 3. Open `:harness`, press `<Esc>` and `s`, and sign in with your Claude plan, in your browser.
 
-The agent can reach only `api.anthropic.com`. It reads the agents' login, but can't change it or its own settings. These defaults are in [`ruvi-sidecar.toml`](./ruvi-sidecar.toml), and a key you write in the agent's table replaces one.
+The agent can reach only `api.anthropic.com`. Claude Code uses the agents' login, but can't change it or its own settings, and its file tools can't open the login, even if you say yes. These defaults are in [`ruvi-sidecar.toml`](./ruvi-sidecar.toml), and a key you write in the agent's table replaces one.
 
 Releases have binaries for Linux and macOS, x86_64 and aarch64.
 
