@@ -32,36 +32,36 @@ struct Session {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct InitializeParams {
-    protocol_version: u64,
+pub(crate) struct InitializeParams {
+    pub(crate) protocol_version: u64,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SessionOpenParams {
-    cwd: PathBuf,
+pub(crate) struct SessionOpenParams {
+    pub(crate) cwd: PathBuf,
     #[serde(default)]
-    model: Option<String>,
+    pub(crate) model: Option<String>,
     #[serde(default)]
-    resume_session_id: Option<String>,
+    pub(crate) resume_session_id: Option<String>,
     #[serde(default)]
-    capsule_context: Option<String>,
+    pub(crate) capsule_context: Option<String>,
     /// The daemon writes this one in snake case.
     #[serde(default, rename = "mcp_servers")]
-    servers: Vec<McpServer>,
+    pub(crate) servers: Vec<McpServer>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PromptParams {
-    session_id: String,
-    prompt: String,
-    mode: PromptMode,
+pub(crate) struct PromptParams {
+    pub(crate) session_id: String,
+    pub(crate) prompt: String,
+    pub(crate) mode: PromptMode,
 }
 
-#[derive(Deserialize, Clone, Copy)]
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-enum PromptMode {
+pub(crate) enum PromptMode {
     Plan,
     Build,
 }
@@ -202,7 +202,8 @@ impl<W: Write> Driver<W> {
         if !params.servers.iter().all(McpServer::is_valid) {
             return Err((
                 codes::INVALID_PARAMS,
-                "an MCP server needs a plain name and an absolute command".into(),
+                "an MCP server needs a plain name, an absolute command, and plain tool names"
+                    .into(),
             ));
         }
         let (id, started) = match params.resume_session_id {
@@ -358,7 +359,7 @@ mod tests {
             let session = driver.sessions.get_mut(&id).unwrap();
             session.cost.turn_cost(total, version)
         };
-        assert_eq!(meter(&mut driver, 100), 100);
+        assert_eq!(meter(&mut driver, Some(100)), Some(100));
 
         let again = driver.session_open(SessionOpenParams {
             cwd: std::env::temp_dir(),
@@ -368,6 +369,6 @@ mod tests {
             servers: Vec::new(),
         });
         assert!(again.is_ok());
-        assert_eq!(meter(&mut driver, 130), 30);
+        assert_eq!(meter(&mut driver, Some(130)), Some(30));
     }
 }

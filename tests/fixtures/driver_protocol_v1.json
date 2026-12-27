@@ -1,0 +1,160 @@
+{
+  "protocol_version": 1,
+  "methods": {
+    "initialize": "driver/initialize",
+    "session_open": "driver/session_open",
+    "prompt": "driver/prompt",
+    "cancel": "driver/cancel",
+    "fork": "driver/fork",
+    "shutdown": "driver/shutdown",
+    "event": "driver/event",
+    "request_permission": "driver/request_permission"
+  },
+  "initialize": {
+    "request": {
+      "protocolVersion": 1
+    },
+    "response": {
+      "protocolVersion": 1,
+      "models": [
+        {
+          "id": "sonnet",
+          "label": "Sonnet",
+          "context_window": null
+        }
+      ],
+      "supportsFork": false,
+      "supportsRollback": false,
+      "supportsQuotaSignals": true
+    }
+  },
+  "session_open": {
+    "request": {
+      "taskId": "task-1",
+      "cwd": "/work/task-1",
+      "model": "sonnet",
+      "resumeSessionId": null,
+      "capsuleContext": "Goal: inspect repository",
+      "mcp_servers": [
+        {
+          "args": ["mcp-bridge"],
+          "command": "/opt/ruvi/bin/ruvi-harnessd",
+          "name": "ruvi-harness",
+          "non_edit_tools": [
+            "collective_read_capsule",
+            "output_read",
+            "shell_cargo",
+            "shell_git",
+            "shell",
+            "verify",
+            "lsp_diagnostics",
+            "chat_read",
+            "read_slice",
+            "read_symbol",
+            "repo_map",
+            "list_files",
+            "search_text",
+            "propose_team"
+          ]
+        }
+      ]
+    },
+    "request_without_mcp": {
+      "taskId": "task-2",
+      "cwd": "/work/task-2",
+      "model": null,
+      "resumeSessionId": null,
+      "capsuleContext": null
+    },
+    "request_empty_non_edit_tools": {
+      "taskId": "task-3",
+      "cwd": "/work/task-3",
+      "model": null,
+      "resumeSessionId": null,
+      "capsuleContext": null,
+      "mcp_servers": [
+        {
+          "args": ["mcp-bridge"],
+          "command": "/opt/ruvi/bin/ruvi-harnessd",
+          "name": "ruvi-harness"
+        }
+      ]
+    },
+    "response": {
+      "sessionId": "00000000-0000-4000-8000-000000000001"
+    }
+  },
+  "prompt": {
+    "request_plan": {
+      "sessionId": "00000000-0000-4000-8000-000000000001",
+      "prompt": "Inspect the crate layout.",
+      "mode": "plan"
+    },
+    "request_build": {
+      "sessionId": "00000000-0000-4000-8000-000000000001",
+      "prompt": "Implement the fix.",
+      "mode": "build"
+    },
+    "response": {
+      "stopReason": "end_turn"
+    }
+  },
+  "events": {
+    "text_delta": {
+      "type": "text_delta",
+      "text": "hello"
+    },
+    "tool_call": {
+      "type": "tool_call",
+      "tool": "Read",
+      "summary": "src/main.rs"
+    },
+    "usage_full": {
+      "type": "usage",
+      "input_tokens": 115,
+      "output_tokens": 7,
+      "cost_micros": 12346
+    },
+    "usage_partial": {
+      "type": "usage",
+      "input_tokens": 42
+    },
+    "usage_cost_only": {
+      "type": "usage",
+      "cost_micros": 50000
+    },
+    "usage_empty": {
+      "type": "usage"
+    },
+    "quota_exhausted": {
+      "type": "quota_exhausted",
+      "provider_id": "claude",
+      "reason": "Claude Code five_hour limit reached",
+      "retry_after_secs": 300,
+      "http_status": 429,
+      "recoverable": true
+    },
+    "completed": {
+      "type": "completed",
+      "stop_reason": "end_turn"
+    }
+  },
+  "request_permission": {
+    "request": {
+      "sessionId": "00000000-0000-4000-8000-000000000001",
+      "tool": "Edit",
+      "summary": "src/main.rs",
+      "input": {
+        "file_path": "src/main.rs"
+      },
+      "toolUseId": "tu-1"
+    },
+    "response_allow": {
+      "decision": "allow"
+    },
+    "response_deny": {
+      "decision": "deny",
+      "message": "denied in Ruvi"
+    }
+  }
+}

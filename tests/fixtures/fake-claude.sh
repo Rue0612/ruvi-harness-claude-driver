@@ -41,6 +41,9 @@ case "$first" in
     init '"Read","Edit","EndConversation","mcp__ruvi-harness__shell"'
     printf '{"type":"assistant","message":{"content":[{"type":"text","text":"hello"},{"type":"tool_use","name":"Read","input":{"file_path":"src/main.rs"}}]}}\n'
     result false done completed "" ;;
+  *SCENARIO:partial-usage*)
+    init '"Read"'
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"done","terminal_reason":"completed","usage":{"input_tokens":42}}\n' ;;
   *SCENARIO:permission*)
     init '"Edit"'
     printf '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"src/main.rs"},"tool_use_id":"tu-1"}}\n'

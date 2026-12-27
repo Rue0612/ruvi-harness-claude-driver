@@ -126,11 +126,55 @@ fn counts_cache_tokens_and_cost() {
     assert_eq!(
         result.usage,
         Some(AgentEvent::Usage {
-            input_tokens: 115,
-            output_tokens: 7,
-            cost_micros: 12_346
+            input_tokens: Some(115),
+            output_tokens: Some(7),
+            cost_micros: Some(12_346),
         })
     );
+}
+
+#[test]
+fn absent_usage_and_cost_fields_stay_none() {
+    let partial = json!({
+        "type": "result", "is_error": false, "result": "done", "stop_reason": "end_turn",
+        "usage": { "input_tokens": 42 }
+    });
+    let Output::Result(result) = translate(&partial, PROVIDER) else {
+        panic!("expected result")
+    };
+    assert_eq!(
+        result.usage,
+        Some(AgentEvent::Usage {
+            input_tokens: Some(42),
+            output_tokens: None,
+            cost_micros: None,
+        })
+    );
+
+    let cost_only = json!({
+        "type": "result", "is_error": false, "result": "done",
+        "total_cost_usd": 0.05
+    });
+    let Output::Result(result) = translate(&cost_only, PROVIDER) else {
+        panic!("expected result")
+    };
+    assert_eq!(
+        result.usage,
+        Some(AgentEvent::Usage {
+            input_tokens: None,
+            output_tokens: None,
+            cost_micros: Some(50_000),
+        })
+    );
+
+    let empty = json!({
+        "type": "result", "is_error": false, "result": "done",
+        "usage": {}
+    });
+    let Output::Result(result) = translate(&empty, PROVIDER) else {
+        panic!("expected result")
+    };
+    assert_eq!(result.usage, None);
 }
 
 #[test]

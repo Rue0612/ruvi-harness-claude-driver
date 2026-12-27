@@ -119,7 +119,9 @@ pub fn turn_args(options: &Options, spec: &TurnSpec<'_>) -> Vec<OsString> {
             "--mcp-config".into(),
             tools::mcp_config(spec.servers).into(),
         ]);
-        args.extend(["--allowedTools".into(), unasked.into()]);
+        if !unasked.is_empty() {
+            args.extend(["--allowedTools".into(), unasked.into()]);
+        }
     }
     args.extend([
         "--tools".into(),
@@ -255,5 +257,27 @@ mod tests {
         ] {
             assert!(!valid_model_name(bad), "expected rejected model: {bad:?}");
         }
+    }
+
+    /// When a server lists no `non_edit_tools`, plan mode omits `--allowedTools`
+    /// rather than passing an empty flag value.
+    #[test]
+    fn empty_non_edit_tools_omits_allowed_tools_flag() {
+        let server: McpServer = serde_json::from_value(serde_json::json!({
+            "name": "ruvi-harness",
+            "command": "/opt/ruvi-harnessd",
+            "args": ["mcp-bridge"],
+        }))
+        .unwrap();
+        let servers = [server];
+        let spec = TurnSpec {
+            session: SessionFlag::Create("id-1"),
+            model: None,
+            mode: Mode::Plan,
+            servers: &servers,
+        };
+        let args = strings(&turn_args(&Options::default(), &spec));
+        assert!(args.contains(&"--mcp-config".to_owned()));
+        assert!(!args.contains(&"--allowedTools".to_owned()));
     }
 }
