@@ -13,10 +13,15 @@ fn new_dir(name: &str) -> PathBuf {
 }
 
 fn sign_in(dir: &Path, step: &str) -> Output {
+    sign_in_with(dir, &[], step)
+}
+
+fn sign_in_with(dir: &Path, extra: &[&str], step: &str) -> Output {
     let claude = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-claude-auth.sh");
     Command::new(env!("CARGO_BIN_EXE_ruvi-harness-claude-driver"))
         .arg("--claude")
         .arg(claude)
+        .args(extra)
         .args(["sign-in", step])
         .env("CLAUDE_CONFIG_DIR", dir)
         .env("TMPDIR", dir)
@@ -60,6 +65,52 @@ fn a_failed_sign_in_says_why() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("the page was closed"), "{stderr}");
+}
+
+#[test]
+fn a_failed_or_ineffective_logout_is_an_error() {
+    for (flag, why) in [
+        ("fail-logout", "keychain is locked"),
+        ("sticky-login", "still signed in"),
+    ] {
+        let dir = new_dir(flag);
+        std::fs::write(dir.join("login"), "").unwrap();
+        std::fs::write(dir.join(flag), "").unwrap();
+        let output = sign_in(&dir, "end");
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(why), "{stderr}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sign_in_that_hangs_is_stopped_and_cleaned_up() {
+    for (flag, why, lines) in [
+        ("hang", "did not provide a sign-in URL", 0),
+        ("hang-after-open", "timed out", 1),
+    ] {
+        let dir = new_dir(flag);
+        std::fs::write(dir.join(flag), "").unwrap();
+        let output = sign_in_with(&dir, &["--sign-in-timeout", "2"], "start");
+        assert!(!output.status.success(), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.lines().count(), lines, "{stdout}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(why), "{stderr}");
+        let pid = std::fs::read_to_string(dir.join("child.pid")).unwrap();
+        let alive = Command::new("kill")
+            .args(["-0", pid.trim()])
+            .output()
+            .unwrap();
+        assert!(!alive.status.success(), "child {pid} still alive");
+        let left = std::fs::read_dir(&dir).unwrap().any(|entry| {
+            let name = entry.unwrap().file_name();
+            name.to_string_lossy().starts_with("ruvi-sign-in-")
+        });
+        assert!(!left, "handoff directory left behind");
+    }
 }
 
 #[cfg(unix)]

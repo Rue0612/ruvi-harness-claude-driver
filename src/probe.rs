@@ -195,7 +195,7 @@ fn wait_for_answer(rx: &mpsc::Receiver<Input>) -> Result<Value, WaitError> {
 
 fn too_old() -> String {
     "Claude Code closed without answering the capability probe; it may be too old for \
-     headless stream-json control (update Claude Code)"
+     headless stream-json control (run `ruvi --sync` to update Claude Code)"
         .into()
 }
 
@@ -215,7 +215,7 @@ fn parse(response: &Value) -> Result<Capabilities, String> {
         let [major, minor, patch] = MIN_VERSION;
         return Err(format!(
             "Claude Code {major}.{minor}.{patch} or later is needed, and this one is \
-             `{version}` (update Claude Code)"
+             `{version}` (run `ruvi --sync` to update Claude Code)"
         ));
     }
     let models = list
@@ -276,8 +276,21 @@ mod tests {
     #[test]
     fn missing_catalog_means_too_old() {
         let response = json!({ "subtype": "success", "response": {} });
-        assert!(parse(&response).unwrap_err().contains("too old"));
+        let err = parse(&response).unwrap_err();
+        assert!(err.contains("too old"), "{err}");
+        assert!(err.contains("ruvi --sync"), "{err}");
         let refused = json!({ "subtype": "error", "error": "nope" });
         assert!(parse(&refused).unwrap_err().contains("nope"));
+    }
+
+    #[test]
+    fn outdated_version_advises_ruvi_sync() {
+        let response = json!({
+            "subtype": "success",
+            "response": { "claude_code_version": "2.1.100", "models": [] }
+        });
+        let err = parse(&response).unwrap_err();
+        assert!(err.contains("2.1.100"), "{err}");
+        assert!(err.contains("ruvi --sync"), "{err}");
     }
 }
