@@ -27,6 +27,8 @@ pub mod codes {
     pub const CLAUDE_ERROR: i64 = -32000;
     /// A request arrived while a turn was still running.
     pub const BUSY: i64 = -32001;
+    /// Claude Code has no login that Anthropic accepts: the user must sign in.
+    pub const NOT_SIGNED_IN: i64 = -32002;
 }
 
 /// One decoded line received from the daemon.

@@ -26,6 +26,9 @@ const SUMMARY_FIELDS: &[&str] = &[
 const HTTP_TOO_MANY_REQUESTS: u16 = 429;
 /// Microdollars per US dollar.
 const MICROS_PER_DOLLAR: f64 = 1_000_000.0;
+/// `error` of the message Claude Code writes in the agent's place when nobody
+/// is signed in, or the login ended.
+const NOT_SIGNED_IN: &str = "authentication_failed";
 /// `rate_limit_event` status that means the limit was hit.
 const RATE_LIMIT_REJECTED: &str = "rejected";
 
@@ -58,6 +61,8 @@ pub enum Output {
     },
     /// Events to forward to the daemon.
     Events(Vec<AgentEvent>),
+    /// Anthropic takes no login that Claude Code has.
+    NotSignedIn,
     /// A limit was hit.
     Quota(QuotaExhausted),
     /// Claude Code asks whether a tool may run.
@@ -102,6 +107,7 @@ pub fn translate(message: &Value, provider_id: &str) -> Output {
             }),
             version: str_at(message, "claude_code_version").map(str::to_owned),
         },
+        Some("assistant") if str_at(message, "error") == Some(NOT_SIGNED_IN) => Output::NotSignedIn,
         Some("assistant") => Output::Events(assistant_events(&message["message"]["content"])),
         Some("rate_limit_event") => rate_limit(&message["rate_limit_info"], provider_id),
         Some("control_request") => control_request(message),

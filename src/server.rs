@@ -277,6 +277,7 @@ impl<W: Write> Driver<W> {
                 Flow::Continue
             }
             TurnEnd::Failed(message) => self.reply_error(id, codes::CLAUDE_ERROR, &message),
+            TurnEnd::NotSignedIn(message) => self.reply_error(id, codes::NOT_SIGNED_IN, &message),
             TurnEnd::Shutdown => Flow::Exit,
         }
     }
