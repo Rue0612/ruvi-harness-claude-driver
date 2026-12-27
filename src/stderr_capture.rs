@@ -127,8 +127,9 @@ pub fn spawn_error(claude: &OsStr, err: &io::Error) -> String {
     let program = claude.to_string_lossy();
     if err.kind() == io::ErrorKind::NotFound {
         format!(
-            "Claude Code executable `{program}` was not found; install Claude Code or set \
-             `tool_paths` in your agent config (or pass `--claude <path>`)"
+            "Claude Code executable `{program}` was not found; run `ruvi --sync` to install \
+             Claude Code, or install Claude Code manually, set `tool_paths` in your agent \
+             config, or pass `--claude <path>`"
         )
     } else {
         format!("could not start Claude Code `{program}`: {err}")
@@ -260,6 +261,7 @@ mod tests {
         let err = io::Error::new(io::ErrorKind::NotFound, "No such file or directory");
         let msg = spawn_error(OsStr::new("claude"), &err);
         assert!(msg.contains("claude"), "{msg}");
+        assert!(msg.contains("ruvi --sync"), "{msg}");
         assert!(msg.contains("install Claude Code"), "{msg}");
         assert!(msg.contains("tool_paths"), "{msg}");
         assert!(msg.contains("--claude"), "{msg}");

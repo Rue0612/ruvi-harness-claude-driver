@@ -12,8 +12,8 @@ use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs, process, thread};
 
 use serde::Serialize;
@@ -32,6 +32,8 @@ const LINK_ENV: &str = "RUVI_SIGN_IN_LINK";
 const POLL: Duration = Duration::from_millis(50);
 /// Longest address the driver passes on.
 const MAX_LINK_BYTES: u64 = 4096;
+/// Longest wait for Claude Code to ask for the sign-in page.
+const URL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Maximum attempts to create a unique private handoff directory.
 const MAX_DIR_ATTEMPTS: u32 = 64;
 
@@ -68,18 +70,38 @@ struct Account {
     ends_at: Option<Value>,
 }
 
+/// What one short `claude` command left behind.
+struct CommandOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    /// How to describe it if that is of no use.
+    failure: String,
+}
+
 /// Does `step` and reports the account it leaves.
 pub fn run(options: &Options, step: Step, out: &mut impl Write) -> Result<(), String> {
     match step {
         Step::Status => {}
         Step::Start => start(options, out)?,
-        Step::End => drop(output(options, &["auth", "logout"])?),
+        Step::End => end(options)?,
     }
     let account = account(options)?;
     if step == Step::Start && account.is_none() {
         return Err("Claude Code ended the sign-in without an account".into());
     }
+    if step == Step::End && account.is_some() {
+        return Err("Claude Code is still signed in after logout".into());
+    }
     say(out, &Report::Account(account))
+}
+
+fn end(options: &Options) -> Result<(), String> {
+    let out = output(options, &["auth", "logout"])?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(out.failure)
+    }
 }
 
 fn say(out: &mut impl Write, report: &Report) -> Result<(), String> {
@@ -90,9 +112,9 @@ fn say(out: &mut impl Write, report: &Report) -> Result<(), String> {
 }
 
 fn account(options: &Options) -> Result<Option<Account>, String> {
-    let (stdout, failure) = output(options, &["auth", "status", "--json"])?;
+    let out = output(options, &["auth", "status", "--json"])?;
     // Nobody signed in is also a failure exit, so the answer decides.
-    let status: Value = serde_json::from_slice(&stdout).map_err(|_| failure)?;
+    let status: Value = serde_json::from_slice(&out.stdout).map_err(|_| out.failure)?;
     match status["loggedIn"].as_bool() {
         Some(true) => {}
         Some(false) => return Ok(None),
@@ -106,8 +128,8 @@ fn account(options: &Options) -> Result<Option<Account>, String> {
     }))
 }
 
-/// What `claude args` prints, and how to describe it if that is of no use.
-fn output(options: &Options, args: &[&str]) -> Result<(Vec<u8>, String), String> {
+/// Runs `claude args` and collects what it leaves.
+fn output(options: &Options, args: &[&str]) -> Result<CommandOutput, String> {
     let out = Command::new(&options.claude)
         .args(args)
         .stdin(Stdio::null())
@@ -116,7 +138,11 @@ fn output(options: &Options, args: &[&str]) -> Result<(Vec<u8>, String), String>
     let stderr = String::from_utf8_lossy(&out.stderr);
     let what = format!("`claude {}` failed", args.join(" "));
     let failure = format_unexpected_exit(&what, Some(out.status), &stderr);
-    Ok((out.stdout, failure))
+    Ok(CommandOutput {
+        status: out.status,
+        stdout: out.stdout,
+        failure,
+    })
 }
 
 /// Runs Claude Code's own sign-in, and reports its page as soon as it wants
@@ -142,16 +168,16 @@ fn start_in_dir(options: &Options, dir: &Path, out: &mut impl Write) -> Result<(
         .spawn()
         .map_err(|err| spawn_error(&options.claude, &err))?;
     let stderr = child.stderr.take().map(StderrCapture::spawn);
-    let ended = follow(&mut child, &link, out);
+    let ended = follow(&mut child, &link, options.sign_in_timeout, out);
     if ended.is_err() {
         let _ = child.kill();
         let _ = child.wait();
     }
-    let status = ended?;
-    if status.success() {
+    if ended.as_ref().is_ok_and(ExitStatus::success) {
         return Ok(());
     }
     let stderr = stderr.map_or_else(String::new, |s| s.finish(STDERR_DRAIN_TIMEOUT));
+    let status = ended.map_err(|err| format_unexpected_exit(&err, None, &stderr))?;
     let what = "Claude Code could not sign in";
     Err(format_unexpected_exit(what, Some(status), &stderr))
 }
@@ -190,23 +216,43 @@ fn create_link_dir_in(base: &Path) -> io::Result<PathBuf> {
 fn follow(
     child: &mut Child,
     link: &Path,
+    timeout: Duration,
     out: &mut impl Write,
-) -> Result<process::ExitStatus, String> {
+) -> Result<ExitStatus, String> {
+    let started = Instant::now();
+    let url_timeout = URL_TIMEOUT.min(timeout);
     let mut told = false;
     loop {
+        // Asked before reading, so an address left just before the exit counts.
+        let ended = child.try_wait().map_err(|err| err.to_string())?;
         if !told && let Some(url) = read_link(link).map_err(|err| err.to_string())? {
             say(out, &Report::Open(url))?;
             told = true;
         }
-        if let Some(status) = child.try_wait().map_err(|err| err.to_string())? {
+        if let Some(status) = ended {
             return Ok(status);
+        }
+        let waited = started.elapsed();
+        if !told && waited >= url_timeout {
+            return Err(format!(
+                "Claude Code did not provide a sign-in URL within {}s",
+                url_timeout.as_secs()
+            ));
+        }
+        if waited >= timeout {
+            return Err(format!(
+                "Claude Code sign-in timed out after {}s",
+                timeout.as_secs()
+            ));
         }
         thread::sleep(POLL);
     }
 }
 
 fn validate_link_url(url: &str) -> io::Result<()> {
-    if !url.starts_with("https://") || url.len() as u64 > MAX_LINK_BYTES {
+    let plain = url.bytes().all(|byte| byte.is_ascii_graphic());
+    let host = url.strip_prefix("https://").filter(|rest| !rest.is_empty());
+    if host.is_none() || !plain || url.len() as u64 > MAX_LINK_BYTES {
         return Err(io::Error::other("not an address to sign in at"));
     }
     Ok(())
@@ -271,6 +317,10 @@ mod tests {
         assert!(validate_link_url("http://example.com/sign-in").is_err());
         assert!(validate_link_url("file:///etc/passwd").is_err());
         assert!(validate_link_url("").is_err());
+        assert!(validate_link_url("https://").is_err());
+        assert!(validate_link_url("https://a b").is_err());
+        assert!(validate_link_url("https://a\x07b").is_err());
+        assert!(validate_link_url("https://a\u{202e}b").is_err());
     }
 
     #[test]
