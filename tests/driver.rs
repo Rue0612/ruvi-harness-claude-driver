@@ -25,7 +25,7 @@ fn initialize_returns_claude_models() {
         response["result"],
         json!({
             "protocolVersion": 1,
-            "models": [{ "id": "sonnet", "label": "Sonnet", "context_window": null }],
+            "models": [{ "id": "sonnet", "label": "Sonnet", "context_window": null, "resolved_model": "claude-sonnet-5" }],
             "supportsFork": false,
             "supportsRollback": false,
             "supportsQuotaSignals": true,

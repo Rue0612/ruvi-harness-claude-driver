@@ -46,6 +46,9 @@ pub struct Model {
     pub label: String,
     /// Context window in tokens; Claude Code does not report it.
     pub context_window: Option<u64>,
+    /// The exact model behind the id, such as `claude-sonnet-5` for `sonnet`.
+    #[serde(rename = "resolved_model", skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<String>,
 }
 
 /// What the probe learned.
@@ -227,6 +230,7 @@ fn parse(response: &Value) -> Result<Capabilities, String> {
                 id: id.to_owned(),
                 label: label.to_owned(),
                 context_window: None,
+                resolved: m["resolvedModel"].as_str().map(str::to_owned),
             })
         })
         .collect();
@@ -255,7 +259,7 @@ mod tests {
                 "claude_code_version": "2.1.347",
                 "models": [
                     { "value": "default", "displayName": "Default (recommended)" },
-                    { "value": "sonnet", "displayName": "Sonnet" },
+                    { "value": "sonnet", "displayName": "Sonnet", "resolvedModel": "claude-sonnet-5" },
                     { "displayName": "no value, skipped" }
                 ]
             }
@@ -268,9 +272,11 @@ mod tests {
             Model {
                 id: "sonnet".into(),
                 label: "Sonnet".into(),
-                context_window: None
+                context_window: None,
+                resolved: Some("claude-sonnet-5".into()),
             }
         );
+        assert_eq!(caps.models[0].resolved, None);
     }
 
     #[test]
