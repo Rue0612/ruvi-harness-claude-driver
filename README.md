@@ -17,7 +17,7 @@ Runs **Claude Code** as an agent in [ruvi-harness](https://github.com/Rue0612/ru
 - **A login only for the agents.** The one you already use on this computer isn't touched. Claude Code makes and keeps it; the driver and the harness never read, store or pass on your subscription token.
 - **You approve tools.** What Claude Code would ask about is asked in Ruvi. No answer means no, and no option skips the questions.
 - **A closed list of tools.** Claude Code has no shell, web tools or subagents of its own. Build turns have `Read`, `Grep`, `Glob`, `Edit`, `Write` and `NotebookEdit`. If Claude Code reports any other tool, the turn stops.
-- **Commands run in the harness.** Claude Code uses the harness's tools, such as `shell`, which run with no network. The harness asks you before each `shell` command.
+- **Commands run in the harness.** Claude Code uses the harness's tools for the listed `cargo` and read-only `git` commands, which run with no network. No tool runs any other command line.
 - **Plan turns can't change anything.** They only have `Read`, `Grep`, `Glob` and the harness's tools, which refuse to edit in Plan mode.
 - **A repository can't give itself more access.** Its `.claude/` settings and `.mcp.json` are ignored.
 - **Real costs.** Each turn reports its own tokens and cost, so the harness can stop at your limit.
