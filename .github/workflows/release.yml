@@ -122,6 +122,8 @@ jobs:
         run: |
           ./target/aarch64-apple-darwin/release/ruvi-harness-claude-driver --version
           ./target/aarch64-apple-darwin/release/ruvi-harness-claude-driver --help
+      - name: Test
+        run: cargo test --locked
       - name: Package
         run: |
           mkdir -p dist
