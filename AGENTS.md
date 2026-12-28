@@ -30,7 +30,7 @@ Read `README.md` and `ruvi-sidecar.toml` before changing an area. Code cites the
 
 - `./scripts/check.sh --fast`: formatting, 500-line file-size limit, and strict Clippy. `.githooks/pre-commit` runs the same; its header says how to install a copy. If you previously enabled `core.hooksPath`, clear it first with `git config --unset core.hooksPath`.
 - `./scripts/check.sh`: full CI parity (use `--allow-missing-tools` if Rust 1.89 or `cargo-deny` is not installed locally).
-- macOS CI (`.github/workflows/macos.yml`) enforces strict Clippy (`-D warnings`) on macOS before running tests. Locally on macOS, run `cargo clippy --all-targets --locked -- -D warnings`.
+- Only Linux is checked and released for now (Ruvi decision 0080). macOS CI (`.github/workflows/macos.yml`: strict Clippy, `-D warnings`, then the tests) and the macOS jobs of `release.yml` run only by hand. Locally on macOS, run `cargo clippy --all-targets --locked -- -D warnings`.
 
 Individual CI gates:
 

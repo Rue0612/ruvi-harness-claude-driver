@@ -6,14 +6,12 @@
 # whole workflow run even when no code is broken (and cannot be caught by
 # `continue-on-error`).
 #
-# Running daily at 06:00 UTC (off-peak) plus on demand keeps macOS test
-# coverage active without poisoning `main` CI or releases.
+# Runs only by hand (Actions, macOS Tests, Run workflow), because only Linux
+# is checked and released for now (Ruvi decision 0080).
 
 name: macOS Tests
 
 on:
-  schedule:
-    - cron: "0 6 * * *"
   workflow_dispatch:
 
 permissions:
