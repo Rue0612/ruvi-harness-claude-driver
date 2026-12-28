@@ -4,7 +4,7 @@ Read `README.md` and `ruvi-sidecar.toml` before changing an area. Code cites the
 
 ## Rules
 
-1. **Permission first.** Explain and wait for approval before leaving the sandbox, using the network or installing anything.
+1. **Permission first.** Explain and wait for approval before leaving the sandbox, using the network or installing anything. The only exceptions are fetching locked dependencies and pushing your own branch.
 2. **No known CVEs.** Run `cargo deny check` after every dependency change.
 3. **Dependencies are a last resort.** Get approval first. Only well-known, maintained crates, never from git.
 4. **Closed tool surface.** Only allow the approved Claude Code tool list; never expose Claude Code's built-in shell, web, or subagent tools or bypass harness tool approval.
@@ -22,7 +22,7 @@ Read `README.md` and `ruvi-sidecar.toml` before changing an area. Code cites the
 
 ## Workflow
 
-- Security comes first. For any other design decision, recommend an option and wait. Ask one question at a time.
+- Security comes first. For any other design decision that is hard to reverse, recommend an option and wait. When it is cheap to reverse, take your recommendation and say so. Ask one question at a time.
 - Fix bugs by testing hypotheses, and add a regression test using the fake `claude` harness in `tests/`.
 - Sign every commit. Hand over a PR only when CI is green.
 
