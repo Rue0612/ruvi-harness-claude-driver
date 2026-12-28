@@ -11,12 +11,15 @@ use serde_json::{Value, json};
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// Plain text without images, else one text part and one part per image.
+/// Plain text without images, else an optional text part and one part per image.
 pub(crate) fn of(prompt: &str, images: &[PathBuf]) -> io::Result<Value> {
     if images.is_empty() {
         return Ok(json!(prompt));
     }
-    let mut parts = vec![json!({ "type": "text", "text": prompt })];
+    let mut parts = Vec::with_capacity(images.len() + usize::from(!prompt.is_empty()));
+    if !prompt.is_empty() {
+        parts.push(json!({ "type": "text", "text": prompt }));
+    }
     for path in images {
         let bytes = fs::read(path)?;
         let media_type = media_type(&bytes).ok_or_else(|| {
@@ -94,6 +97,18 @@ mod tests {
         assert_eq!(sent[1]["source"]["data"], "iVBORw0KGgo=");
         fs::write(&path, "secret").unwrap();
         assert!(of("hi", std::slice::from_ref(&path)).is_err());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn empty_prompt_with_images_omits_text_part() {
+        let path = std::env::temp_dir().join(format!("content-empty-test-{}", std::process::id()));
+        fs::write(&path, b"\x89PNG\r\n\x1a\n").unwrap();
+        let sent = of("", std::slice::from_ref(&path)).unwrap();
+        let parts = sent.as_array().unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0]["type"], "image");
+        assert_eq!(parts[0]["source"]["media_type"], "image/png");
         fs::remove_file(path).unwrap();
     }
 }
