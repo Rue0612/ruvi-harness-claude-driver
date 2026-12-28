@@ -33,36 +33,34 @@ Runs **Claude Code** as an agent in [ruvi-harness](https://github.com/Rue0612/ru
    url     = "https://github.com/Rue0612/ruvi-harness-claude-driver"
    version = "0.1"
    # The model, and the site that only the sign-in uses.
-   egress_hosts = ["api.anthropic.com", "platform.claude.com"]
+   sites   = ["api.anthropic.com", "platform.claude.com"]
    ```
 
 2. Run `ruvi --sync`. It also downloads Claude Code (about 330 MB), and looks for a newer one each time. It needs `gpgv`, from GnuPG.
 3. Open `:harness`, press `<Esc>` and `s`, and sign in with your Claude plan, in your browser.
 
-The agent can reach only `api.anthropic.com`. Claude Code uses the agents' login, but can't change it or its own settings, and its file tools can't open the login, even if you say yes. These defaults are in [`ruvi-sidecar.toml`](./ruvi-sidecar.toml), and a key you write in the agent's table replaces one.
+The agent can reach only `api.anthropic.com`. Claude Code uses the agents' login, but can't change it or its own settings, and its file tools can't open the login, even if you say yes. These defaults are in [`ruvi-sidecar.toml`](./ruvi-sidecar.toml), and a key you write in the agent's table replaces one. Only `sites` has none: you list them yourself.
 
 Releases have binaries for Linux and macOS, x86_64 and aarch64. The macOS ones are attached a little after the Linux ones; a release that says they are missing is waiting for that build to be run again.
 
 ### With your own Claude Code
 
-Write `download = false` in the agent's table, and install Claude Code 2.1.295 or later with its native installer. The agents still have a login of their own. To use yours instead, add this line; when it ends, run `claude` once yourself:
+Write `download = false` in the agent's table, and put Claude Code 2.1.295 or later in a directory of your `PATH`. It must be the program itself: the link that Claude Code's native installer makes there doesn't work, because it leads to a place that the agents don't see.
 
-```toml
-home_files = [{ source = "~/.claude/.credentials.json", target = ".claude/.credentials.json" }]
-```
+The agents have a login of their own either way. They can't use yours.
 
 ### With an API key
 
-The harness adds the key outside the sandbox. The agent only sees a placeholder.
+The harness adds the key outside the sandbox. The agent only sees a placeholder. The key's file can't be in your home, because the harness sees nothing of it.
 
 ```toml
 [plugin.ruvi-harness.config.agents.claude]
-kind       = "driver"
-url        = "https://github.com/Rue0612/ruvi-harness-claude-driver"
-version    = "0.1"
-home_files = []
-env        = { ANTHROPIC_BASE_URL = "http://api.anthropic.com", ANTHROPIC_API_KEY = "placeholder" }
-inject     = [{ host = "api.anthropic.com", header = "x-api-key", value_file = "~/.config/ruvi/anthropic-key" }]
+kind    = "driver"
+url     = "https://github.com/Rue0612/ruvi-harness-claude-driver"
+version = "0.1"
+sites   = ["api.anthropic.com"]
+env     = { ANTHROPIC_BASE_URL = "http://api.anthropic.com", ANTHROPIC_API_KEY = "placeholder" }
+inject  = [{ host = "api.anthropic.com", header = "x-api-key", value_file = "/etc/ruvi/anthropic-key" }]
 ```
 
 ## Options
@@ -105,7 +103,7 @@ cargo deny --locked check
 ```
 
 - The tests use a fake `claude`, so they need no login and cost nothing.
-- **Your own build:** use `command` instead of `url` and `version`, and write `egress_hosts`, `tool_paths`, `home_files` and `home_writable` yourself.
+- **Your own build:** use `command` instead of `url` and `version`, with the program in a directory of your `PATH`, and write `sites` and `home_writable` yourself.
 - **Release:** bump `version` in `Cargo.toml`, merge, then push a signed tag like `v0.2.0`.
 - `panic = "abort"` is safe because nothing here needs `Drop` to run. Change it if that stops being true.
 
