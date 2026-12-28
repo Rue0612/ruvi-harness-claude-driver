@@ -5,9 +5,8 @@
 # for the user's platform and ruvi-harness starts it (ruvi ADRs 0012, 0025).
 #
 # The macOS jobs run only by hand (Actions, Release, Run workflow), because
-# only Linux is released for now (Ruvi decision 0080). Run on a version tag
-# that is already published, they attach the macOS executables to its release
-# and add them to SHA256SUMS.
+# only Linux is released for now (Ruvi decision 0080). A run by hand publishes
+# nothing: the macOS executables stay in the run.
 #
 # On a tag the full CI runs first, so a tag never ships an unverified commit.
 # A pull request that touches the release setup builds the Linux assets without
@@ -211,7 +210,7 @@ jobs:
   publish:
     name: Publish GitHub release
     needs: assemble
-    # A run by hand on a tag only attaches the macOS executables.
+    # A run by hand never publishes, on a tag either.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -238,44 +237,3 @@ jobs:
             --verify-tag \
             --generate-notes \
             dist/*
-
-  attach-macos:
-    name: Attach the macOS executables
-    needs: build-macos
-    # The release must exist already: the download below fails without it.
-    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: macos-assets
-          path: dist
-      # The published Linux lines stay as they are: a sum made again from a
-      # download would also approve a file that somebody changed since then.
-      - name: Add them to SHA256SUMS
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir dist
-          cd dist
-          # Without the macOS lines of an earlier run.
-          sed -i '/-macos$/d' SHA256SUMS
-          sha256sum -- ruvi-harness-claude-driver-*-macos >> SHA256SUMS
-          sha256sum -c --ignore-missing SHA256SUMS
-          cat SHA256SUMS
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: dist/ruvi-harness-claude-driver-*-macos
-      # The executables first, so SHA256SUMS never lists a file that is not there.
-      - name: Upload
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber dist/*-macos
-          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber dist/SHA256SUMS
