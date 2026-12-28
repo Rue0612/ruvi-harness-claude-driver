@@ -245,7 +245,7 @@ impl<W: Write> Driver<W> {
         let Some(session) = self.sessions.get_mut(&params.session_id) else {
             return self.reply_error(id, codes::INVALID_PARAMS, "unknown sessionId");
         };
-        let prompt = match session.capsule_context.take() {
+        let prompt = match session.capsule_context.as_deref() {
             Some(context) => format!("{context}\n\n{}", params.prompt),
             None => params.prompt,
         };
@@ -278,11 +278,10 @@ impl<W: Write> Driver<W> {
             cost: &mut session.cost,
         };
         let end = turn::run(&mut ctx, &request);
-        // Claude Code writes the session file as soon as the turn starts, so
-        // later turns resume it even when this one failed.
-        session.started = true;
         match end {
             TurnEnd::Finished(stop_reason) => {
+                session.started = true;
+                session.capsule_context = None;
                 let _ = self.out.respond(id, &json!({ "stopReason": stop_reason }));
                 Flow::Continue
             }

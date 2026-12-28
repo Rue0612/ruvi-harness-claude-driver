@@ -18,6 +18,9 @@ result() {
   printf '{"type":"result","subtype":"success","is_error":%s,"result":"%s","terminal_reason":"%s","total_cost_usd":0.5,"usage":{"input_tokens":3,"output_tokens":4}%s}\n' "$1" "$2" "$3" "$4"
 }
 IFS= read -r first || exit 0
+if [ -n "$FAKE_CLAUDE_PROMPT_LOG" ]; then
+  printf '%s\n' "$first" >> "$FAKE_CLAUDE_PROMPT_LOG"
+fi
 case "$first" in
   *SCENARIO:running-total*)
     # Like Claude Code 2.1.277 and later on a resumed session: the cost is

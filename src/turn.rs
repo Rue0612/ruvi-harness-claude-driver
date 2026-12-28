@@ -156,6 +156,12 @@ struct Turn<'a, 'w, W: Write> {
 
 /// Runs one turn to its end.
 pub fn run<W: Write>(ctx: &mut TurnCtx<'_, W>, request: &TurnRequest<'_>) -> TurnEnd {
+    let content = match content::of(request.prompt, request.images) {
+        Ok(content) => content,
+        Err(err) => {
+            return TurnEnd::Failed(format!("could not send the prompt to Claude Code: {err}"));
+        }
+    };
     let args = claude_cmd::turn_args(ctx.options, &request.spec);
     let mut cmd = claude_cmd::command(ctx.options, &args, request.cwd);
     let mut child = match cmd.spawn() {
@@ -194,14 +200,12 @@ pub fn run<W: Write>(ctx: &mut TurnCtx<'_, W>, request: &TurnRequest<'_>) -> Tur
         deadline: None,
         version: None,
     };
-    let sent = content::of(request.prompt, request.images).and_then(|content| {
-        turn.send_to_claude(&json!({
-            "type": "user",
-            "message": { "role": "user", "content": content },
-            "parent_tool_use_id": null,
-            "session_id": request.session_id,
-        }))
-    });
+    let sent = turn.send_to_claude(&json!({
+        "type": "user",
+        "message": { "role": "user", "content": content },
+        "parent_tool_use_id": null,
+        "session_id": request.session_id,
+    }));
     if let Err(err) = sent {
         turn.failure = Some(format!("could not send the prompt to Claude Code: {err}"));
         turn.stop_now();

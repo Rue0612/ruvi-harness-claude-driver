@@ -22,9 +22,11 @@ pub struct Daemon {
     pub dir: PathBuf,
     /// File where the fake Claude Code records its arguments.
     pub claude_log: PathBuf,
+    /// File where the fake Claude Code records the first stdin line.
+    pub prompt_log: PathBuf,
 }
 
-fn fake_claude() -> PathBuf {
+pub fn fake_claude() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-claude.sh")
 }
 
@@ -78,6 +80,7 @@ impl Daemon {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let claude_log = dir.join("claude-args.log");
+        let prompt_log = dir.join("claude-prompts.log");
         let stderr = match stderr_file {
             Some(path) => Stdio::from(std::fs::File::create(path).unwrap()),
             None => Stdio::inherit(),
@@ -88,6 +91,7 @@ impl Daemon {
             .args(args)
             .current_dir(&dir)
             .env("FAKE_CLAUDE_LOG", &claude_log)
+            .env("FAKE_CLAUDE_PROMPT_LOG", &prompt_log)
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -114,6 +118,7 @@ impl Daemon {
             next_id: 0,
             dir,
             claude_log,
+            prompt_log,
         }
     }
 
@@ -172,6 +177,24 @@ impl Daemon {
             .to_owned()
     }
 
+    /// Opens a session in [`Daemon::dir`] with `capsule_context` and returns its id.
+    pub fn open_session_with_capsule(&mut self, capsule: &str) -> String {
+        let id = self.request(
+            "driver/session_open",
+            &json!({
+                "taskId": "t1",
+                "cwd": self.dir,
+                "capsuleContext": capsule,
+                "mcp_servers": [harness_server()],
+            }),
+        );
+        let (_, response) = self.until_response(&id);
+        response["result"]["sessionId"]
+            .as_str()
+            .expect("no sessionId")
+            .to_owned()
+    }
+
     /// Arguments of every fake Claude Code run so far.
     pub fn claude_runs(&self) -> Vec<String> {
         std::fs::read_to_string(&self.claude_log)
@@ -179,6 +202,43 @@ impl Daemon {
             .lines()
             .map(str::to_owned)
             .collect()
+    }
+
+    /// First stdin line of every fake Claude Code run so far.
+    pub fn claude_prompts(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.prompt_log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Retries a failed first turn and runs turn two, asserting `--session-id`
+    /// with `capsule` on the retry and `--resume` without `capsule` on turn two.
+    pub fn assert_retry_then_resume(&mut self, session: &str, capsule: &str, prior_runs: usize) {
+        let retry = self.request(
+            "driver/prompt",
+            &json!({ "sessionId": session, "prompt": "SCENARIO:text", "mode": "build" }),
+        );
+        assert_eq!(
+            self.until_response(&retry).1["result"]["stopReason"],
+            "completed"
+        );
+        let next = self.request(
+            "driver/prompt",
+            &json!({ "sessionId": session, "prompt": "SCENARIO:text", "mode": "build" }),
+        );
+        assert_eq!(
+            self.until_response(&next).1["result"]["stopReason"],
+            "completed"
+        );
+        let runs = self.claude_runs();
+        assert_eq!(runs.len(), prior_runs + 2);
+        assert!(runs[prior_runs].contains(&format!("--session-id {session}")));
+        assert!(runs[prior_runs + 1].contains(&format!("--resume {session}")));
+        let prompts = self.claude_prompts();
+        assert!(prompts[prior_runs].contains(capsule));
+        assert!(!prompts[prior_runs + 1].contains(capsule));
     }
 
     /// Closes stdin and waits for the driver to exit.
