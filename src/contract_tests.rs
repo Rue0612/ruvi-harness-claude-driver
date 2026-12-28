@@ -151,6 +151,7 @@ fn driver_events_contract_round_trips_present_and_absent_usage_and_quota() {
             "usage_full",
             AgentEvent::Usage {
                 input_tokens: Some(115),
+                cached_input_tokens: None,
                 output_tokens: Some(7),
                 cost_micros: Some(12_346),
             },
@@ -159,14 +160,25 @@ fn driver_events_contract_round_trips_present_and_absent_usage_and_quota() {
             "usage_partial",
             AgentEvent::Usage {
                 input_tokens: Some(42),
+                cached_input_tokens: None,
                 output_tokens: None,
                 cost_micros: None,
+            },
+        ),
+        (
+            "usage_cached",
+            AgentEvent::Usage {
+                input_tokens: Some(115),
+                cached_input_tokens: Some(100),
+                output_tokens: Some(7),
+                cost_micros: Some(12_346),
             },
         ),
         (
             "usage_cost_only",
             AgentEvent::Usage {
                 input_tokens: None,
+                cached_input_tokens: None,
                 output_tokens: None,
                 cost_micros: Some(50_000),
             },
@@ -175,6 +187,7 @@ fn driver_events_contract_round_trips_present_and_absent_usage_and_quota() {
             "usage_empty",
             AgentEvent::Usage {
                 input_tokens: None,
+                cached_input_tokens: None,
                 output_tokens: None,
                 cost_micros: None,
             },

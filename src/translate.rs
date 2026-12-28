@@ -22,6 +22,8 @@ const SUMMARY_FIELDS: &[&str] = &[
     "query",
     "description",
 ];
+/// Claude Code's count of the input tokens read again from the cache.
+const CACHE_READ: &str = "cache_read_input_tokens";
 /// HTTP status that means a rate or usage limit.
 const HTTP_TOO_MANY_REQUESTS: u16 = 429;
 /// `api_error` of a failure because the plan ran out. Another failure with
@@ -244,17 +246,15 @@ fn turn_result(message: &Value) -> TurnResult {
     let usage = &message["usage"];
     let input_tokens = sum_tokens(
         usage,
-        &[
-            "input_tokens",
-            "cache_creation_input_tokens",
-            "cache_read_input_tokens",
-        ],
+        &["input_tokens", "cache_creation_input_tokens", CACHE_READ],
     );
+    let cached_input_tokens = usage.get(CACHE_READ).and_then(Value::as_u64);
     let output_tokens = usage.get("output_tokens").and_then(Value::as_u64);
     let cost_micros = cost_micros(message["total_cost_usd"].as_f64());
     let usage_event = (input_tokens.is_some() || output_tokens.is_some() || cost_micros.is_some())
         .then_some(AgentEvent::Usage {
             input_tokens,
+            cached_input_tokens,
             output_tokens,
             cost_micros,
         });
