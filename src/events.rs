@@ -45,9 +45,13 @@ pub enum AgentEvent {
     /// Token and cost accounting for the turn. An absent figure is unknown,
     /// not zero.
     Usage {
-        /// Input tokens consumed.
+        /// Input tokens consumed, with those read again from a cache.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_tokens: Option<u64>,
+        /// How many of the input tokens were read again from the cache. The
+        /// harness counts them in no token limit (its decision `0094`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cached_input_tokens: Option<u64>,
         /// Output tokens generated.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_tokens: Option<u64>,
@@ -108,6 +112,7 @@ mod tests {
     fn usage_omits_absent_fields_and_round_trips() {
         let partial = AgentEvent::Usage {
             input_tokens: Some(42),
+            cached_input_tokens: None,
             output_tokens: None,
             cost_micros: None,
         };
@@ -117,6 +122,7 @@ mod tests {
 
         let empty = AgentEvent::Usage {
             input_tokens: None,
+            cached_input_tokens: None,
             output_tokens: None,
             cost_micros: None,
         };

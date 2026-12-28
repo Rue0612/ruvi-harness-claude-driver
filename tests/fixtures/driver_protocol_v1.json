@@ -126,6 +126,13 @@
       "type": "usage",
       "input_tokens": 42
     },
+    "usage_cached": {
+      "type": "usage",
+      "input_tokens": 115,
+      "cached_input_tokens": 100,
+      "output_tokens": 7,
+      "cost_micros": 12346
+    },
     "usage_cost_only": {
       "type": "usage",
       "cost_micros": 50000

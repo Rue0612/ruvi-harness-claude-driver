@@ -163,6 +163,7 @@ fn counts_cache_tokens_and_cost() {
         result.usage,
         Some(AgentEvent::Usage {
             input_tokens: Some(115),
+            cached_input_tokens: Some(100),
             output_tokens: Some(7),
             cost_micros: Some(12_346),
         })
@@ -182,6 +183,7 @@ fn absent_usage_and_cost_fields_stay_none() {
         result.usage,
         Some(AgentEvent::Usage {
             input_tokens: Some(42),
+            cached_input_tokens: None,
             output_tokens: None,
             cost_micros: None,
         })
@@ -198,6 +200,7 @@ fn absent_usage_and_cost_fields_stay_none() {
         result.usage,
         Some(AgentEvent::Usage {
             input_tokens: None,
+            cached_input_tokens: None,
             output_tokens: None,
             cost_micros: Some(50_000),
         })
