@@ -20,7 +20,8 @@
         {
           "id": "sonnet",
           "label": "Sonnet",
-          "context_window": null
+          "context_window": null,
+          "resolved_model": "claude-sonnet-5"
         }
       ],
       "supportsFork": false,

@@ -47,6 +47,7 @@ fn initialize_contract_decodes_params_and_encodes_models() {
         id: "sonnet".to_owned(),
         label: "Sonnet".to_owned(),
         context_window: None,
+        resolved: Some("claude-sonnet-5".to_owned()),
     }];
     assert_eq!(
         serde_json::to_value(&models).unwrap(),

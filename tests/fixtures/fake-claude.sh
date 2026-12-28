@@ -34,7 +34,7 @@ case "$first" in
       eof)
         exit 0 ;;
     esac
-    printf '{"type":"control_response","response":{"subtype":"success","request_id":"ruvi-probe","response":{"claude_code_version":"%s","models":[{"value":"sonnet","displayName":"Sonnet"}]}}}\n' "${FAKE_CLAUDE_VERSION-9.9.9}"
+    printf '{"type":"control_response","response":{"subtype":"success","request_id":"ruvi-probe","response":{"claude_code_version":"%s","models":[{"value":"sonnet","displayName":"Sonnet","resolvedModel":"claude-sonnet-5"}]}}}\n' "${FAKE_CLAUDE_VERSION-9.9.9}"
     cat > /dev/null
     exit 0 ;;
   *SCENARIO:text*)
