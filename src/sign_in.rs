@@ -20,20 +20,21 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::options::Options;
+use crate::sign_in_code;
 use crate::stderr_capture::{
     STDERR_DRAIN_TIMEOUT, StderrCapture, format_unexpected_exit, spawn_error,
 };
 
 /// Claude Code opens the sign-in page with the program this names.
-const BROWSER_ENV: &str = "BROWSER";
+pub(crate) const BROWSER_ENV: &str = "BROWSER";
 /// Where the driver, started as that program, leaves the page's address.
-const LINK_ENV: &str = "RUVI_SIGN_IN_LINK";
+pub(crate) const LINK_ENV: &str = "RUVI_SIGN_IN_LINK";
 /// How often the driver looks for the address and for the end of the login.
-const POLL: Duration = Duration::from_millis(50);
+pub(crate) const POLL: Duration = Duration::from_millis(50);
 /// Longest address the driver passes on.
-const MAX_LINK_BYTES: u64 = 4096;
+pub(crate) const MAX_LINK_BYTES: u64 = 4096;
 /// Longest wait for Claude Code to ask for the sign-in page.
-const URL_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const URL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Maximum attempts to create a unique private handoff directory.
 const MAX_DIR_ATTEMPTS: u32 = 64;
 
@@ -44,6 +45,8 @@ pub enum Step {
     Status,
     /// Sign in with the user's browser.
     Start,
+    /// Sign in with a code that the user pastes on stdin.
+    StartCode,
     /// Sign out.
     End,
 }
@@ -83,10 +86,13 @@ pub fn run(options: &Options, step: Step, out: &mut impl Write) -> Result<(), St
     match step {
         Step::Status => {}
         Step::Start => start(options, out)?,
+        Step::StartCode => {
+            sign_in_code::start(options, io::BufReader::new(io::stdin()), out)?;
+        }
         Step::End => end(options)?,
     }
     let account = account(options)?;
-    if step == Step::Start && account.is_none() {
+    if matches!(step, Step::Start | Step::StartCode) && account.is_none() {
         return Err("Claude Code ended the sign-in without an account".into());
     }
     if step == Step::End && account.is_some() {
@@ -102,6 +108,11 @@ fn end(options: &Options) -> Result<(), String> {
     } else {
         Err(out.failure)
     }
+}
+
+/// Reports the page where the user signs in.
+pub(crate) fn say_open(out: &mut impl Write, url: String) -> Result<(), String> {
+    say(out, &Report::Open(url))
 }
 
 fn say(out: &mut impl Write, report: &Report) -> Result<(), String> {
@@ -182,7 +193,7 @@ fn start_in_dir(options: &Options, dir: &Path, out: &mut impl Write) -> Result<(
     Err(format_unexpected_exit(what, Some(status), &stderr))
 }
 
-fn create_link_dir() -> io::Result<PathBuf> {
+pub(crate) fn create_link_dir() -> io::Result<PathBuf> {
     create_link_dir_in(&env::temp_dir())
 }
 
@@ -249,7 +260,7 @@ fn follow(
     }
 }
 
-fn validate_link_url(url: &str) -> io::Result<()> {
+pub(crate) fn validate_link_url(url: &str) -> io::Result<()> {
     let plain = url.bytes().all(|byte| byte.is_ascii_graphic());
     let host = url.strip_prefix("https://").filter(|rest| !rest.is_empty());
     if host.is_none() || !plain || url.len() as u64 > MAX_LINK_BYTES {

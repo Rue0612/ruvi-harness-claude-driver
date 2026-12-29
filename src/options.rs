@@ -28,14 +28,15 @@ Speaks the ruvi-harness-driver v1 protocol on stdin/stdout. Started by ruvi-harn
 from [plugin.ruvi-harness.config.agents.<id>] in ~/.config/ruvi/config.toml.
 
 `sign-in status`, `sign-in start` and `sign-in end`, after the options, check, start and
-end the agents' login with Claude Code's own commands. ruvi-harnessd runs them.
+end the agents' login with Claude Code's own commands. `sign-in start-code` starts it
+with a code that the user pastes on stdin. ruvi-harnessd runs them.
 
 Options:
   --claude <path>                  Claude Code executable (default: claude, from PATH)
   --provider-id <id>               Provider id in quota events (default: claude)
   --build-permission-mode <mode>   Permission mode for build turns: acceptEdits or default
                                    (default: acceptEdits)
-  --sign-in-timeout <seconds>      Time limit for `sign-in start` (default: 540)
+  --sign-in-timeout <seconds>      Time limit to sign in (default: 540)
   -h, --help                       Print this help
   -V, --version                    Print the version
 ";
@@ -150,6 +151,7 @@ fn step(name: &str) -> Result<Step, UsageError> {
     match name {
         "status" => Ok(Step::Status),
         "start" => Ok(Step::Start),
+        "start-code" => Ok(Step::StartCode),
         "end" => Ok(Step::End),
         other => Err(UsageError(format!("unknown sign-in step `{other}`"))),
     }
