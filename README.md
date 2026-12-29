@@ -17,10 +17,10 @@ Runs **Claude Code** as an agent in [ruvi-harness](https://github.com/Rue0612/ru
 - **A login only for the agents.** The one you already use on this computer isn't touched. Claude Code makes and keeps it; the driver and the harness never read, store or pass on your subscription token.
 - **You approve tools.** What Claude Code would ask about is asked in Ruvi. No answer means no, and no option skips the questions.
 - **A closed list of tools.** Claude Code has no shell, web tools or subagents of its own. Build turns have `Read`, `Grep`, `Glob`, `Edit`, `Write` and `NotebookEdit`. If Claude Code reports any other tool, the turn stops.
-- **Commands run in the harness.** Claude Code uses the harness's tools, such as `shell`, which run with no network. The harness asks you before each `shell` command.
-- **Plan turns can't change anything.** They only have `Read`, `Grep`, `Glob` and the harness's tools, which refuse to edit in Plan mode.
+- **Commands run in the harness.** Claude Code uses the harness's tools for the listed `cargo` and read-only `git` commands, which run with no network. No tool runs any other command line.
+- **Plan turns can't change anything.** They see the same tools, so that the model doesn't have to read the whole conversation again after a change of mode, but every edit is refused: by Claude Code's own rules, by the driver and by the harness.
 - **A repository can't give itself more access.** Its `.claude/` settings and `.mcp.json` are ignored.
-- **Real costs.** Each turn reports its own tokens and cost, so the harness can stop at your limit.
+- **Real costs.** Each turn reports its own tokens and cost, so the harness can stop at your limit. Tokens read again from the cache are told apart.
 - **No paid extra usage without your yes.** When your plan runs out, the turn stops and the harness asks you. Claude Code only says that it uses extra usage after the first paid answer, so that one request can still be paid.
 
 ## Install
@@ -33,36 +33,34 @@ Runs **Claude Code** as an agent in [ruvi-harness](https://github.com/Rue0612/ru
    url     = "https://github.com/Rue0612/ruvi-harness-claude-driver"
    version = "0.1"
    # The model, and the site that only the sign-in uses.
-   egress_hosts = ["api.anthropic.com", "platform.claude.com"]
+   sites   = ["api.anthropic.com", "platform.claude.com"]
    ```
 
 2. Run `ruvi --sync`. It also downloads Claude Code (about 330 MB), and looks for a newer one each time. It needs `gpgv`, from GnuPG.
 3. Open `:harness`, press `<Esc>` and `s`, and sign in with your Claude plan, in your browser.
 
-The agent can reach only `api.anthropic.com`. Claude Code uses the agents' login, but can't change it or its own settings, and its file tools can't open the login, even if you say yes. These defaults are in [`ruvi-sidecar.toml`](./ruvi-sidecar.toml), and a key you write in the agent's table replaces one.
+The agent can reach only `api.anthropic.com`. Claude Code uses the agents' login, but can't change it or its own settings, and its file tools can't open the login, even if you say yes. These defaults are in [`ruvi-sidecar.toml`](./ruvi-sidecar.toml), and a key you write in the agent's table replaces one. Only `sites` has none: you list them yourself.
 
-Releases have binaries for Linux and macOS, x86_64 and aarch64. The macOS ones are attached a little after the Linux ones; a release that says they are missing is waiting for that build to be run again.
+Releases have binaries for Linux, x86_64 and aarch64. Only Linux is checked and released for now.
 
 ### With your own Claude Code
 
-Write `download = false` in the agent's table, and install Claude Code 2.1.295 or later with its native installer. The agents still have a login of their own. To use yours instead, add this line; when it ends, run `claude` once yourself:
+Write `download = false` in the agent's table, and put Claude Code 2.1.295 or later in a directory of your `PATH`. It must be the program itself: the link that Claude Code's native installer makes there doesn't work, because it leads to a place that the agents don't see.
 
-```toml
-home_files = [{ source = "~/.claude/.credentials.json", target = ".claude/.credentials.json" }]
-```
+The agents have a login of their own either way. They can't use yours.
 
 ### With an API key
 
-The harness adds the key outside the sandbox. The agent only sees a placeholder.
+The harness adds the key outside the sandbox. The agent only sees a placeholder. The key's file can't be in your home, because the harness sees nothing of it.
 
 ```toml
 [plugin.ruvi-harness.config.agents.claude]
-kind       = "driver"
-url        = "https://github.com/Rue0612/ruvi-harness-claude-driver"
-version    = "0.1"
-home_files = []
-env        = { ANTHROPIC_BASE_URL = "http://api.anthropic.com", ANTHROPIC_API_KEY = "placeholder" }
-inject     = [{ host = "api.anthropic.com", header = "x-api-key", value_file = "~/.config/ruvi/anthropic-key" }]
+kind    = "driver"
+url     = "https://github.com/Rue0612/ruvi-harness-claude-driver"
+version = "0.1"
+sites   = ["api.anthropic.com"]
+env     = { ANTHROPIC_BASE_URL = "http://api.anthropic.com", ANTHROPIC_API_KEY = "placeholder" }
+inject  = [{ host = "api.anthropic.com", header = "x-api-key", value_file = "/etc/ruvi/anthropic-key" }]
 ```
 
 ## Options
@@ -74,7 +72,7 @@ They go in the agent's `args`.
 | `--claude <path>` | `claude` | The Claude Code to run |
 | `--provider-id <id>` | `claude` | The provider's name when its limit runs out |
 | `--build-permission-mode <mode>` | `acceptEdits` | `acceptEdits` edits files in the worktree without asking. `default` asks for each edit too |
-| `--sign-in-timeout <seconds>` | `540` | Time limit for `sign-in start` |
+| `--sign-in-timeout <seconds>` | `540` | Time limit to sign in |
 
 ## Sign-in
 
@@ -84,6 +82,7 @@ They go in the agent's `args`.
 |---|---|---|
 | `status` | `claude auth status`, which also renews a login about to end | `{"account": {"name", "plan", "endsAt"}}`, or `{"account": null}` |
 | `start` | `claude auth login` | `{"open": "https://..."}`, the page where you sign in, then the account |
+| `start-code` | `claude auth login`, with the code you paste as one line on the driver's input | `{"open": "https://..."}`, the page that shows the code, then the account |
 | `end` | `claude auth logout` | `{"account": null}` |
 
 When Claude Code has no login that works during a turn, the prompt is answered with the error code `-32002`, and the harness asks you to sign in again.
@@ -105,7 +104,7 @@ cargo deny --locked check
 ```
 
 - The tests use a fake `claude`, so they need no login and cost nothing.
-- **Your own build:** use `command` instead of `url` and `version`, and write `egress_hosts`, `tool_paths`, `home_files` and `home_writable` yourself.
+- **Your own build:** use `command` instead of `url` and `version`, with the program in a directory of your `PATH`, and write `sites` and `home_writable` yourself.
 - **Release:** bump `version` in `Cargo.toml`, merge, then push a signed tag like `v0.2.0`.
 - `panic = "abort"` is safe because nothing here needs `Drop` to run. Change it if that stops being true.
 

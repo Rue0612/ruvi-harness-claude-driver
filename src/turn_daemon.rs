@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::{Pending, Turn};
 use crate::rpc::{self, DecodeError, Incoming, Line, codes};
-use crate::{protocol, translate};
+use crate::{protocol, tools, translate};
 
 /// Decision value that allows a tool; anything else denies it.
 const DECISION_ALLOW: &str = "allow";
@@ -55,7 +55,8 @@ impl<W: Write> Turn<'_, '_, W> {
         self.stop = super::Stop::Shutdown;
     }
 
-    /// Forwards a Claude Code permission prompt to the daemon.
+    /// Forwards a Claude Code permission prompt to the daemon, or refuses an
+    /// edit of a Plan turn at once.
     pub(super) fn ask_daemon(
         &mut self,
         claude_request_id: String,
@@ -63,6 +64,15 @@ impl<W: Write> Turn<'_, '_, W> {
         input: Value,
         tool_use_id: Option<&str>,
     ) {
+        if tools::is_refused(&tool, self.mode) {
+            let pending = Pending {
+                claude_request_id,
+                tool,
+                input,
+            };
+            self.answer_claude(&pending, Err(tools::PLAN_REFUSAL.to_owned()));
+            return;
+        }
         let params = json!({
             "sessionId": self.session_id,
             "tool": tool,

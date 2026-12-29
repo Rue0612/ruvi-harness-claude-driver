@@ -4,6 +4,7 @@
 #   kind    = "driver"
 #   url     = "https://github.com/Rue0612/ruvi-harness-claude-driver"
 #   version = "0.1"
+#   sites   = ["api.anthropic.com", "platform.claude.com"]
 #
 # `ruvi --sync` downloads this release's executable for the user's platform,
 # checks it against SHA256SUMS and pins it in packages.lock (ruvi decision
@@ -39,7 +40,8 @@ x86_64-macos = "darwin-x64"
 # Defaults ruvi-harness uses for this agent (harness decision 0006). A key the
 # user writes in the agent's table replaces the default whole.
 [driver]
-# Claude Code talks to the Anthropic API only.
+# Claude Code talks to the Anthropic API only. This opens nothing: the user
+# lists it in `sites` (harness decision 0087).
 egress_hosts = ["api.anthropic.com"]
 # Where Claude Code's native installer puts `claude`, for users who install it
 # themselves (`download = false`).
@@ -56,5 +58,5 @@ program = "Claude Code"
 dir_env = "CLAUDE_CONFIG_DIR"
 file = ".credentials.json"
 target = ".claude/.credentials.json"
-# Only the sign-in reaches it. The user lists it in `egress_hosts`.
+# Only the sign-in reaches it. The user lists it in `sites`.
 hosts = ["platform.claude.com"]

@@ -3,6 +3,8 @@
 //! Each test plays the daemon's side of `ruvi-harness-driver` v1 and checks
 //! what reaches the daemon and what reaches Claude Code.
 
+#[path = "support/retry_tests.rs"]
+mod retry_tests;
 mod support;
 
 use serde_json::{Value, json};
@@ -25,7 +27,7 @@ fn initialize_returns_claude_models() {
         response["result"],
         json!({
             "protocolVersion": 1,
-            "models": [{ "id": "sonnet", "label": "Sonnet", "context_window": null }],
+            "models": [{ "id": "sonnet", "label": "Sonnet", "context_window": null, "resolved_model": "claude-sonnet-5" }],
             "supportsFork": false,
             "supportsRollback": false,
             "supportsQuotaSignals": true,
@@ -120,11 +122,30 @@ fn a_turn_stops_when_a_tool_outside_the_list_appears() {
         }
     }
     let runs = daemon.claude_runs();
-    assert!(runs[0].contains("--tools Read,Grep,Glob --"), "{}", runs[0]);
-    let build = runs.last().unwrap();
-    assert!(
-        build.contains("--tools Read,Grep,Glob,Edit,Write,NotebookEdit --"),
-        "{build}"
+    for run in &runs {
+        assert!(
+            run.contains("--tools Read,Grep,Glob,Edit,Write,NotebookEdit --"),
+            "{run}"
+        );
+    }
+    assert!(runs[0].contains("Edit(//**)"), "{}", runs[0]);
+    assert!(!runs.last().unwrap().contains("Edit(//**)"));
+    assert!(daemon.close().success());
+}
+
+/// If Claude Code asks for an edit in a Plan turn, the driver refuses it
+/// without asking the daemon, whatever the daemon would say.
+#[test]
+fn a_plan_turn_refuses_edits_by_itself() {
+    let mut daemon = Daemon::start("plan-edit", &[]);
+    let session = daemon.open_session();
+    let id = prompt(&mut daemon, &session, "SCENARIO:permission", "plan");
+    let (events, response) = daemon.until_response(&id);
+    assert_eq!(response["result"], json!({ "stopReason": "completed" }));
+    assert_eq!(
+        events[0],
+        json!({ "type": "text_delta", "text": "denied" }),
+        "{events:?}"
     );
     assert!(daemon.close().success());
 }
@@ -460,40 +481,4 @@ fn absent_usage_fields_are_omitted_on_the_wire() {
         .expect("no usage event");
     assert_eq!(usage, &json!({ "type": "usage", "input_tokens": 42 }));
     assert!(daemon.close().success());
-}
-
-/// First-turn auth, image, and spawn failures keep `--session-id` and
-/// `capsule_context` for retry; turn two after completion uses `--resume`.
-#[test]
-fn first_turn_failures_preserve_session_state_for_retry() {
-    let mut daemon = Daemon::start("retry-login", &[]);
-    let session = daemon.open_session_with_capsule("CAPSULE:ctx");
-    let id = prompt(&mut daemon, &session, "SCENARIO:not-logged-in", "build");
-    assert_eq!(daemon.until_response(&id).1["error"]["code"], -32002);
-    daemon.assert_retry_then_resume(&session, "CAPSULE:ctx", 1);
-    assert!(daemon.close().success());
-
-    let mut daemon = Daemon::start("retry-image", &[]);
-    let session = daemon.open_session_with_capsule("CAPSULE:ctx");
-    let bad_img = daemon.dir.join("not-an-image.txt");
-    std::fs::write(&bad_img, "plain text").unwrap();
-    let params = json!({
-        "sessionId": session, "prompt": "SCENARIO:text", "mode": "build", "images": [bad_img],
-    });
-    let id = daemon.request("driver/prompt", &params);
-    assert_eq!(daemon.until_response(&id).1["error"]["code"], -32000);
-    assert_eq!(daemon.claude_runs(), Vec::<String>::new());
-    daemon.assert_retry_then_resume(&session, "CAPSULE:ctx", 0);
-    assert!(daemon.close().success());
-
-    let late = std::env::temp_dir().join(format!("ruvi-late-claude-{}.sh", std::process::id()));
-    let _ = std::fs::remove_file(&late);
-    let mut daemon = Daemon::start_with_claude("retry-spawn", &late, &[], &[], None);
-    let session = daemon.open_session_with_capsule("CAPSULE:ctx");
-    let id = prompt(&mut daemon, &session, "SCENARIO:text", "build");
-    assert_eq!(daemon.until_response(&id).1["error"]["code"], -32000);
-    std::fs::copy(support::fake_claude(), &late).unwrap();
-    daemon.assert_retry_then_resume(&session, "CAPSULE:ctx", 0);
-    assert!(daemon.close().success());
-    let _ = std::fs::remove_file(&late);
 }

@@ -20,7 +20,8 @@
         {
           "id": "sonnet",
           "label": "Sonnet",
-          "context_window": null
+          "context_window": null,
+          "resolved_model": "claude-sonnet-5"
         }
       ],
       "supportsFork": false,
@@ -124,6 +125,13 @@
     "usage_partial": {
       "type": "usage",
       "input_tokens": 42
+    },
+    "usage_cached": {
+      "type": "usage",
+      "input_tokens": 115,
+      "cached_input_tokens": 100,
+      "output_tokens": 7,
+      "cost_micros": 12346
     },
     "usage_cost_only": {
       "type": "usage",
