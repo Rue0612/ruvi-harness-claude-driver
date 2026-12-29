@@ -13,13 +13,27 @@ use serde_json::{Value, json};
 use crate::claude_cmd::Mode;
 use crate::options::BuildPermissionMode;
 
-/// Claude Code's own tools in a `plan` turn: they only read files.
-pub const PLAN_TOOLS: &[&str] = &["Read", "Grep", "Glob"];
-/// Claude Code's own tools in a `build` turn: they read and edit files.
-/// `Agent` and `Skill` are left out because they bring tools of their own.
-pub const BUILD_TOOLS: &[&str] = &["Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit"];
+/// Claude Code's own tools, the same in every turn: another list would make
+/// the provider read the whole conversation again. A `plan` turn refuses
+/// [`EDIT_TOOLS`]. `Agent` and `Skill` are left out because they bring tools
+/// of their own.
+pub const BUILT_IN: &[&str] = &["Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit"];
+/// Those of [`BUILT_IN`] that change files.
+const EDIT_TOOLS: &[&str] = &["Edit", "Write", "NotebookEdit"];
+/// Makes Claude Code itself refuse all of [`EDIT_TOOLS`], for any file. A
+/// rule without a path would take them off the list.
+pub const NO_EDITS: &str = "Edit(//**)";
+/// Why an edit is refused in a `plan` turn.
+pub const PLAN_REFUSAL: &str = "files are not changed in Plan mode";
+/// Ends the message of a `plan` turn, so that no edit is tried in vain.
+pub const PLAN_NOTE: &str = "\n\n[This turn is in Plan mode: read and answer. Every tool that \
+    changes files is refused until a later turn without this note.]";
 /// Offered by Claude Code whatever `--tools` says. It only ends the turn.
 const ALWAYS_OFFERED: &str = "EndConversation";
+/// Harness tools for agents without file tools, which Claude Code has: `Glob`,
+/// `Grep` and `Write` do the same. Left out, so that every request is shorter
+/// and nothing is listed or searched twice.
+const TWINS: &[&str] = &["list_files", "search_text", "create_file"];
 /// How Claude Code starts the name of an MCP tool, and separates its parts.
 const MCP_PREFIX: &str = "mcp__";
 const MCP_SEPARATOR: &str = "__";
@@ -67,13 +81,10 @@ impl McpServer {
     }
 }
 
-/// Claude Code's own tools in `mode`.
+/// Whether `mode` refuses `tool` without asking anyone.
 #[must_use]
-pub const fn built_in(mode: Mode) -> &'static [&'static str] {
-    match mode {
-        Mode::Plan => PLAN_TOOLS,
-        Mode::Build => BUILD_TOOLS,
-    }
+pub fn is_refused(tool: &str, mode: Mode) -> bool {
+    mode == Mode::Plan && EDIT_TOOLS.contains(&tool)
 }
 
 /// The value of `--mcp-config` for `servers`.
@@ -117,10 +128,19 @@ pub fn unasked(servers: &[McpServer], mode: Mode, build: BuildPermissionMode) ->
     rules.join(",")
 }
 
-/// Whether a turn in `mode` may have `tool`.
+/// The harness tools that Claude Code has a [twin](TWINS) of.
+pub fn twins(servers: &[McpServer]) -> impl Iterator<Item = String> + '_ {
+    servers.iter().flat_map(|server| {
+        TWINS
+            .iter()
+            .map(move |tool| format!("{MCP_PREFIX}{}{MCP_SEPARATOR}{tool}", server.name))
+    })
+}
+
+/// Whether a turn may have `tool`.
 #[must_use]
-pub fn is_allowed(tool: &str, mode: Mode, servers: &[McpServer]) -> bool {
-    built_in(mode).contains(&tool)
+pub fn is_allowed(tool: &str, servers: &[McpServer]) -> bool {
+    BUILT_IN.contains(&tool)
         || tool == ALWAYS_OFFERED
         || servers.iter().any(|server| server.owns(tool))
 }
@@ -129,14 +149,14 @@ pub fn is_allowed(tool: &str, mode: Mode, servers: &[McpServer]) -> bool {
 ///
 /// # Errors
 /// Why the turn must stop: no list, or tools outside it.
-pub fn check(reported: Option<&[String]>, mode: Mode, servers: &[McpServer]) -> Result<(), String> {
+pub fn check(reported: Option<&[String]>, servers: &[McpServer]) -> Result<(), String> {
     let Some(reported) = reported else {
         return Err(NOT_REPORTED.to_owned());
     };
     let extra: Vec<&str> = reported
         .iter()
         .map(String::as_str)
-        .filter(|tool| !is_allowed(tool, mode, servers))
+        .filter(|tool| !is_allowed(tool, servers))
         .collect();
     if extra.is_empty() {
         Ok(())
@@ -188,7 +208,7 @@ mod tests {
 
     /// Tools that run commands, reach the network or bring other tools.
     #[test]
-    fn neither_mode_has_a_shell_or_web_tools() {
+    fn no_turn_has_a_shell_or_web_tools() {
         for tool in [
             "Bash",
             "PowerShell",
@@ -202,31 +222,33 @@ mod tests {
             "Workflow",
             "Artifact",
         ] {
-            for mode in [Mode::Plan, Mode::Build] {
-                assert!(!is_allowed(tool, mode, &harness()), "{tool}");
-            }
+            assert!(!is_allowed(tool, &harness()), "{tool}");
         }
     }
 
     #[test]
-    fn only_build_edits_files() {
+    fn only_plan_refuses_edits() {
         for tool in ["Edit", "Write", "NotebookEdit"] {
-            assert!(is_allowed(tool, Mode::Build, &[]));
-            assert!(!is_allowed(tool, Mode::Plan, &[]));
+            assert!(is_allowed(tool, &[]));
+            assert!(is_refused(tool, Mode::Plan));
+            assert!(!is_refused(tool, Mode::Build));
+        }
+        for tool in ["Read", "Grep", "Glob"] {
+            assert!(!is_refused(tool, Mode::Plan));
         }
     }
 
     #[test]
     fn mcp_tools_come_only_from_the_harness() {
         let shell = "mcp__ruvi-harness__shell";
-        assert!(is_allowed(shell, Mode::Build, &harness()));
-        assert!(!is_allowed(shell, Mode::Build, &[]));
+        assert!(is_allowed(shell, &harness()));
+        assert!(!is_allowed(shell, &[]));
         for other in [
             "mcp__ruvi-harness",
             "mcp__ruvi-harness2__shell",
             "mcp__x__shell",
         ] {
-            assert!(!is_allowed(other, Mode::Build, &harness()), "{other}");
+            assert!(!is_allowed(other, &harness()), "{other}");
         }
     }
 
