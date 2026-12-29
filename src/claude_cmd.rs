@@ -26,12 +26,12 @@ const BASE_ARGS: &[&str] = &[
     // Only the harness's MCP server, given on the command line; never the
     // worktree's `.mcp.json`.
     "--strict-mcp-config",
-    // The login is for Claude Code itself. Its file tools, and files named
-    // with `@` in a prompt, never open it, not even if the user says yes. The
-    // rule also covers links to the file and what they lead to.
-    "--disallowedTools",
-    "Read(~/.claude/.credentials.json)",
 ];
+
+/// The login is for Claude Code itself. Its file tools, and files named with
+/// `@` in a prompt, never open it, not even if the user says yes. The rule
+/// also covers links to the file and what they lead to.
+const NEVER_THE_LOGIN: &str = "Read(~/.claude/.credentials.json)";
 
 /// Routes every permission prompt to the driver as a `can_use_tool` control
 /// request on stdout.
@@ -51,6 +51,10 @@ const ENV: &[(&str, &str)] = &[
     // A harness tool may wait for the user. Claude Code would move the call
     // to the background, end the turn and lose the answer.
     ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0"),
+    // No memory files of its own: they would stay with this one chat, which
+    // the session already remembers, and how to write them is 2 KB in every
+    // request.
+    ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
 ];
 
 /// How a turn attaches to Claude Code's session store.
@@ -99,16 +103,27 @@ pub fn valid_model_name(model: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/'))
 }
 
+/// [`BASE_ARGS`], and what Claude Code may never use, all in one flag.
+fn base_args(servers: &[McpServer]) -> Vec<OsString> {
+    let mut never = vec![NEVER_THE_LOGIN.to_owned()];
+    never.extend(tools::twins(servers));
+    BASE_ARGS
+        .iter()
+        .map(OsString::from)
+        .chain(["--disallowedTools".into(), never.join(",").into()])
+        .collect()
+}
+
 /// Arguments for the capability probe (`initialize` control request only).
 #[must_use]
 pub fn probe_args() -> Vec<OsString> {
-    BASE_ARGS.iter().map(OsString::from).collect()
+    base_args(&[])
 }
 
 /// Arguments for one prompt turn.
 #[must_use]
 pub fn turn_args(options: &Options, spec: &TurnSpec<'_>) -> Vec<OsString> {
-    let mut args: Vec<OsString> = BASE_ARGS.iter().map(OsString::from).collect();
+    let mut args = base_args(spec.servers);
     args.extend(PERMISSION_PROMPT_ARGS.iter().map(OsString::from));
     let (flag, id) = match spec.session {
         SessionFlag::Create(id) => ("--session-id", id),
@@ -228,6 +243,41 @@ mod tests {
         for args in runs {
             assert!(window(&args, ["--disallowedTools", rule]), "{args:?}");
         }
+    }
+
+    /// With the harness's tools too, the login stays first in the one list of
+    /// what is never used.
+    #[test]
+    fn a_turn_has_one_tool_for_each_file_job() {
+        let server: McpServer = serde_json::from_value(serde_json::json!({
+            "name": "ruvi-harness",
+            "command": "/opt/ruvi-harnessd",
+        }))
+        .unwrap();
+        for mode in [Mode::Plan, Mode::Build] {
+            let spec = TurnSpec {
+                session: SessionFlag::Create("id-1"),
+                model: None,
+                mode,
+                servers: std::slice::from_ref(&server),
+            };
+            let args = strings(&turn_args(&Options::default(), &spec));
+            let never = "Read(~/.claude/.credentials.json),mcp__ruvi-harness__list_files,\
+                         mcp__ruvi-harness__search_text,mcp__ruvi-harness__create_file";
+            assert!(window(&args, ["--disallowedTools", never]), "{args:?}");
+            let flags = args.iter().filter(|arg| *arg == "--disallowedTools");
+            assert_eq!(flags.count(), 1);
+        }
+    }
+
+    #[test]
+    fn claude_code_keeps_no_memory_files() {
+        let cmd = command(&Options::default(), &[], Path::new("/"));
+        let off = (
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY".as_ref(),
+            Some("1".as_ref()),
+        );
+        assert!(cmd.get_envs().any(|env| env == off));
     }
 
     /// No turn may skip the harness's permission prompts.

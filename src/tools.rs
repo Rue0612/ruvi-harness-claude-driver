@@ -20,6 +20,10 @@ pub const PLAN_TOOLS: &[&str] = &["Read", "Grep", "Glob"];
 pub const BUILD_TOOLS: &[&str] = &["Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit"];
 /// Offered by Claude Code whatever `--tools` says. It only ends the turn.
 const ALWAYS_OFFERED: &str = "EndConversation";
+/// Harness tools for agents without file tools, which Claude Code has: `Glob`,
+/// `Grep` and `Write` do the same. Left out, so that every request is shorter
+/// and nothing is listed or searched twice.
+const TWINS: &[&str] = &["list_files", "search_text", "create_file"];
 /// How Claude Code starts the name of an MCP tool, and separates its parts.
 const MCP_PREFIX: &str = "mcp__";
 const MCP_SEPARATOR: &str = "__";
@@ -115,6 +119,15 @@ pub fn unasked(servers: &[McpServer], mode: Mode, build: BuildPermissionMode) ->
         })
         .collect();
     rules.join(",")
+}
+
+/// The harness tools that Claude Code has a [twin](TWINS) of.
+pub fn twins(servers: &[McpServer]) -> impl Iterator<Item = String> + '_ {
+    servers.iter().flat_map(|server| {
+        TWINS
+            .iter()
+            .map(move |tool| format!("{MCP_PREFIX}{}{MCP_SEPARATOR}{tool}", server.name))
+    })
 }
 
 /// Whether a turn in `mode` may have `tool`.
