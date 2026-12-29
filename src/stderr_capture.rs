@@ -40,6 +40,13 @@ impl StderrCapture {
         Self::spawn_with_sink(stderr, io::stderr())
     }
 
+    /// Keeps the tail without forwarding anything, for a child that may
+    /// repeat a secret.
+    #[must_use]
+    pub fn spawn_quiet(stderr: ChildStderr) -> Self {
+        Self::spawn_with_sink(stderr, io::sink())
+    }
+
     fn spawn_with_sink(
         mut reader: impl Read + Send + 'static,
         mut sink: impl Write + Send + 'static,

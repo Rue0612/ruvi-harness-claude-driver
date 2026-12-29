@@ -19,6 +19,7 @@ mod rpc;
 mod server;
 mod session_id;
 mod sign_in;
+mod sign_in_code;
 mod stderr_capture;
 mod tools;
 mod translate;
