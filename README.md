@@ -72,7 +72,7 @@ They go in the agent's `args`.
 | `--claude <path>` | `claude` | The Claude Code to run |
 | `--provider-id <id>` | `claude` | The provider's name when its limit runs out |
 | `--build-permission-mode <mode>` | `acceptEdits` | `acceptEdits` edits files in the worktree without asking. `default` asks for each edit too |
-| `--sign-in-timeout <seconds>` | `540` | Time limit for `sign-in start` |
+| `--sign-in-timeout <seconds>` | `540` | Time limit to sign in |
 
 ## Sign-in
 
@@ -82,6 +82,7 @@ They go in the agent's `args`.
 |---|---|---|
 | `status` | `claude auth status`, which also renews a login about to end | `{"account": {"name", "plan", "endsAt"}}`, or `{"account": null}` |
 | `start` | `claude auth login` | `{"open": "https://..."}`, the page where you sign in, then the account |
+| `start-code` | `claude auth login`, with the code you paste as one line on the driver's input | `{"open": "https://..."}`, the page that shows the code, then the account |
 | `end` | `claude auth logout` | `{"account": null}` |
 
 When Claude Code has no login that works during a turn, the prompt is answered with the error code `-32002`, and the harness asks you to sign in again.

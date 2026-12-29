@@ -4,6 +4,7 @@
 #   fail             `auth login` fails after opening the browser
 #   fail-logout      `auth logout` fails
 #   sticky-login     `auth logout` succeeds but keeps the login
+#   paste            `auth login` takes the code `good#state` on its input
 #   hang             `auth login` waits without opening the browser
 #   hang-after-open  `auth login` opens the browser, then waits
 login="$CLAUDE_CONFIG_DIR/login"
@@ -18,6 +19,19 @@ case "$*" in
     if [ -f "$CLAUDE_CONFIG_DIR/hang" ]; then
       printf '%s\n' "$$" > "$CLAUDE_CONFIG_DIR/child.pid"
       exec sleep 60
+    fi
+    if [ -f "$CLAUDE_CONFIG_DIR/paste" ]; then
+      printf '%s\n' "$$" > "$CLAUDE_CONFIG_DIR/child.pid"
+      printf "If the browser didn't open, visit:\nhttps://example.com/manual\n"
+      printf 'Paste code here if prompted > '
+      "$BROWSER" 'https://example.com/sign-in?a=b&c=d' || exit 3
+      read -r code || exit 4
+      if [ "$code" != 'good#state' ]; then
+        printf 'Login failed for %s\n' "$code" >&2
+        exit 1
+      fi
+      : > "$login"
+      exit 0
     fi
     printf 'visit https://example.com/manual\n'
     "$BROWSER" 'https://example.com/sign-in?a=b&c=d' || exit 3
