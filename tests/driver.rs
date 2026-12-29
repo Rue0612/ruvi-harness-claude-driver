@@ -120,11 +120,30 @@ fn a_turn_stops_when_a_tool_outside_the_list_appears() {
         }
     }
     let runs = daemon.claude_runs();
-    assert!(runs[0].contains("--tools Read,Grep,Glob --"), "{}", runs[0]);
-    let build = runs.last().unwrap();
-    assert!(
-        build.contains("--tools Read,Grep,Glob,Edit,Write,NotebookEdit --"),
-        "{build}"
+    for run in &runs {
+        assert!(
+            run.contains("--tools Read,Grep,Glob,Edit,Write,NotebookEdit --"),
+            "{run}"
+        );
+    }
+    assert!(runs[0].contains("Edit(//**)"), "{}", runs[0]);
+    assert!(!runs.last().unwrap().contains("Edit(//**)"));
+    assert!(daemon.close().success());
+}
+
+/// If Claude Code asks for an edit in a Plan turn, the driver refuses it
+/// without asking the daemon, whatever the daemon would say.
+#[test]
+fn a_plan_turn_refuses_edits_by_itself() {
+    let mut daemon = Daemon::start("plan-edit", &[]);
+    let session = daemon.open_session();
+    let id = prompt(&mut daemon, &session, "SCENARIO:permission", "plan");
+    let (events, response) = daemon.until_response(&id);
+    assert_eq!(response["result"], json!({ "stopReason": "completed" }));
+    assert_eq!(
+        events[0],
+        json!({ "type": "text_delta", "text": "denied" }),
+        "{events:?}"
     );
     assert!(daemon.close().success());
 }

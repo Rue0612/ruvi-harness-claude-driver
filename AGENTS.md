@@ -16,7 +16,7 @@ Read `README.md` and `ruvi-sidecar.toml` before changing an area. Code cites the
 10. **Zero trust.** Treat every repository and command as hostile, and fail closed:
     - Never read, store, or forward user subscription tokens.
     - Ignore repository `.claude/` settings, `.mcp.json`, and repository hooks.
-    - Plan turns never permit write tools.
+    - Plan turns refuse every use of a write tool, in Claude Code's rules and in the driver. The tools stay on the list, because changing it makes the model read the whole conversation again.
 11. **Clippy pedantic, zero warnings.** Never use a bare `allow`.
 12. **Never merge, force-push or change repository settings** without explicit approval.
 

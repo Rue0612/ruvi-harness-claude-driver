@@ -194,7 +194,11 @@ pub fn run<W: Write>(ctx: &mut TurnCtx<'_, W>, request: &TurnRequest<'_>) -> Tur
         deadline: None,
         version: None,
     };
-    let sent = content::of(request.prompt, request.images).and_then(|content| {
+    let prompt = match request.spec.mode {
+        Mode::Plan => format!("{}{}", request.prompt, tools::PLAN_NOTE),
+        Mode::Build => request.prompt.to_owned(),
+    };
+    let sent = content::of(&prompt, request.images).and_then(|content| {
         turn.send_to_claude(&json!({
             "type": "user",
             "message": { "role": "user", "content": content },
@@ -274,9 +278,7 @@ impl<W: Write> Turn<'_, '_, W> {
             Output::Events(_) | Output::PermissionRequest { .. } if !self.tools_checked => {
                 self.fail(tools::NOT_REPORTED.to_owned());
             }
-            Output::PermissionRequest { tool, .. }
-                if !tools::is_allowed(&tool, self.mode, self.servers) =>
-            {
+            Output::PermissionRequest { tool, .. } if !tools::is_allowed(&tool, self.servers) => {
                 self.fail(tools::outside_the_list(&tool));
             }
             Output::Events(events) => events.iter().for_each(|e| self.emit(e)),
@@ -325,7 +327,7 @@ impl<W: Write> Turn<'_, '_, W> {
                 self.session_id
             );
         }
-        match tools::check(reported, self.mode, self.servers) {
+        match tools::check(reported, self.servers) {
             Ok(()) => self.tools_checked = true,
             Err(reason) => self.fail(reason),
         }

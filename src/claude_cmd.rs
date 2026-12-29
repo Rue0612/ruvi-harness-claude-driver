@@ -69,7 +69,7 @@ pub enum SessionFlag<'a> {
 /// Whether a turn may change files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// Read-only: tools that edit files are not offered.
+    /// Read-only: every edit is refused.
     Plan,
     /// Edits allowed as the build permission mode says.
     Build,
@@ -104,9 +104,12 @@ pub fn valid_model_name(model: &str) -> bool {
 }
 
 /// [`BASE_ARGS`], and what Claude Code may never use, all in one flag.
-fn base_args(servers: &[McpServer]) -> Vec<OsString> {
+fn base_args(servers: &[McpServer], mode: Mode) -> Vec<OsString> {
     let mut never = vec![NEVER_THE_LOGIN.to_owned()];
     never.extend(tools::twins(servers));
+    if mode == Mode::Plan {
+        never.push(tools::NO_EDITS.to_owned());
+    }
     BASE_ARGS
         .iter()
         .map(OsString::from)
@@ -117,13 +120,13 @@ fn base_args(servers: &[McpServer]) -> Vec<OsString> {
 /// Arguments for the capability probe (`initialize` control request only).
 #[must_use]
 pub fn probe_args() -> Vec<OsString> {
-    base_args(&[])
+    base_args(&[], Mode::Plan)
 }
 
 /// Arguments for one prompt turn.
 #[must_use]
 pub fn turn_args(options: &Options, spec: &TurnSpec<'_>) -> Vec<OsString> {
-    let mut args = base_args(spec.servers);
+    let mut args = base_args(spec.servers, spec.mode);
     args.extend(PERMISSION_PROMPT_ARGS.iter().map(OsString::from));
     let (flag, id) = match spec.session {
         SessionFlag::Create(id) => ("--session-id", id),
@@ -143,10 +146,7 @@ pub fn turn_args(options: &Options, spec: &TurnSpec<'_>) -> Vec<OsString> {
             args.extend(["--allowedTools".into(), unasked.into()]);
         }
     }
-    args.extend([
-        "--tools".into(),
-        tools::built_in(spec.mode).join(",").into(),
-    ]);
+    args.extend(["--tools".into(), tools::BUILT_IN.join(",").into()]);
     let permission_mode = match spec.mode {
         Mode::Plan => BuildPermissionMode::Default,
         Mode::Build => options.build_permission_mode,
@@ -206,7 +206,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_turn_offers_only_read_only_tools() {
+    fn a_plan_turn_has_the_same_tools_and_refuses_edits() {
         let options = Options {
             build_permission_mode: BuildPermissionMode::Default,
             ..Options::default()
@@ -219,7 +219,12 @@ mod tests {
         };
         let args = strings(&turn_args(&options, &spec));
         assert!(window(&args, ["--resume", "id-1"]));
-        assert!(window(&args, ["--tools", "Read,Grep,Glob"]));
+        assert!(window(
+            &args,
+            ["--tools", "Read,Grep,Glob,Edit,Write,NotebookEdit"]
+        ));
+        let never = "Read(~/.claude/.credentials.json),Edit(//**)";
+        assert!(window(&args, ["--disallowedTools", never]));
         assert!(window(&args, ["--permission-mode", "default"]));
     }
 
@@ -241,7 +246,9 @@ mod tests {
             runs.push(strings(&turn_args(&Options::default(), &spec)));
         }
         for args in runs {
-            assert!(window(&args, ["--disallowedTools", rule]), "{args:?}");
+            let flag = args.iter().position(|arg| arg == "--disallowedTools");
+            let never = &args[flag.unwrap() + 1];
+            assert!(never.split(',').any(|named| named == rule), "{args:?}");
         }
     }
 
@@ -262,9 +269,13 @@ mod tests {
                 servers: std::slice::from_ref(&server),
             };
             let args = strings(&turn_args(&Options::default(), &spec));
-            let never = "Read(~/.claude/.credentials.json),mcp__ruvi-harness__list_files,\
-                         mcp__ruvi-harness__search_text,mcp__ruvi-harness__create_file";
-            assert!(window(&args, ["--disallowedTools", never]), "{args:?}");
+            let mut never = "Read(~/.claude/.credentials.json),mcp__ruvi-harness__list_files,\
+                             mcp__ruvi-harness__search_text,mcp__ruvi-harness__create_file"
+                .to_owned();
+            if mode == Mode::Plan {
+                never.push_str(",Edit(//**)");
+            }
+            assert!(window(&args, ["--disallowedTools", &never]), "{args:?}");
             let flags = args.iter().filter(|arg| *arg == "--disallowedTools");
             assert_eq!(flags.count(), 1);
         }
