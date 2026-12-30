@@ -3,6 +3,8 @@
 //! Each test plays the daemon's side of `ruvi-harness-driver` v1 and checks
 //! what reaches the daemon and what reaches Claude Code.
 
+#[path = "driver/cost.rs"]
+mod cost;
 mod support;
 
 use serde_json::{Value, json};
@@ -441,28 +443,6 @@ fn bad_requests_get_errors() {
         assert_eq!(response["error"]["code"], -32602, "{key}={value}");
     }
     daemon.notify("driver/shutdown", &Value::Null);
-    assert!(daemon.close().success());
-}
-
-/// Claude Code reports the running total of a resumed session, and the daemon
-/// adds `usage` events up, so each event must carry only its turn's cost.
-#[test]
-fn usage_carries_the_cost_of_the_turn_not_of_the_session() {
-    let mut daemon = Daemon::start("cost", &[]);
-    let session = daemon.open_session();
-    let costs: Vec<Value> = (0..3)
-        .map(|_| {
-            let id = prompt(&mut daemon, &session, "SCENARIO:running-total", "build");
-            let (events, _) = daemon.until_response(&id);
-            events
-                .iter()
-                .find(|event| event["type"] == "usage")
-                .expect("no usage event")["cost_micros"]
-                .clone()
-        })
-        .collect();
-    // Totals are 0.25, 1.00 and 2.25 dollars.
-    assert_eq!(costs, [json!(250_000), json!(750_000), json!(1_250_000)]);
     assert!(daemon.close().success());
 }
 
