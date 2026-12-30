@@ -44,6 +44,11 @@ case "$first" in
     init '"Read","Edit","EndConversation","mcp__ruvi-harness__shell"'
     printf '{"type":"assistant","message":{"content":[{"type":"text","text":"hello"},{"type":"tool_use","name":"Read","input":{"file_path":"src/main.rs"}}]}}\n'
     result false done completed "" ;;
+  *SCENARIO:two-texts*)
+    init '"Read"'
+    printf '{"type":"assistant","message":{"content":[{"type":"text","text":"one"}]}}\n'
+    printf '{"type":"assistant","message":{"content":[{"type":"text","text":"two"},{"type":"tool_use","name":"Read","input":{}},{"type":"text","text":"three"}]}}\n'
+    result false done completed "" ;;
   *SCENARIO:partial-usage*)
     init '"Read"'
     printf '{"type":"result","subtype":"success","is_error":false,"result":"done","terminal_reason":"completed","usage":{"input_tokens":42}}\n' ;;

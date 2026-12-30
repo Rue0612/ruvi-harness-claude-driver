@@ -92,6 +92,7 @@ impl Daemon {
             .current_dir(&dir)
             .env("FAKE_CLAUDE_LOG", &claude_log)
             .env("FAKE_CLAUDE_PROMPT_LOG", &prompt_log)
+            .env("HOME", &dir)
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

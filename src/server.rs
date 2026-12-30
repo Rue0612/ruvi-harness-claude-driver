@@ -228,14 +228,15 @@ impl<W: Write> Driver<W> {
         };
         // A session opened again, as for another model, keeps what it already
         // counted: Claude Code restores the total it had spent.
-        let cost = self.sessions.get(&id).map(|open| open.cost);
+        let cost = self.sessions.get(&id).map(|open| open.cost.clone());
         let session = Session {
             cwd: params.cwd,
             model: params.model,
             started,
             capsule_context: params.capsule_context.filter(|c| !c.trim().is_empty()),
             servers: params.servers,
-            cost: cost.unwrap_or_default(),
+            cost: cost
+                .unwrap_or_else(|| CostMeter::of_session(&id, std::env::home_dir().as_deref())),
         };
         self.sessions.insert(id.clone(), session);
         Ok(json!({ "sessionId": id }))

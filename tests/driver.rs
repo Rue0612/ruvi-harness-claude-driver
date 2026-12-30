@@ -3,6 +3,8 @@
 //! Each test plays the daemon's side of `ruvi-harness-driver` v1 and checks
 //! what reaches the daemon and what reaches Claude Code.
 
+#[path = "driver/cost.rs"]
+mod cost;
 #[path = "support/retry_tests.rs"]
 mod retry_tests;
 mod support;
@@ -229,6 +231,19 @@ fn cancel_interrupts_the_turn() {
     assert!(daemon.close().success());
 }
 
+/// Claude Code gives whole texts, and the daemon joins the deltas that follow
+/// each other: "one" and "two" were shown as "onetwo".
+#[test]
+fn a_text_after_a_text_is_a_new_paragraph() {
+    let mut daemon = Daemon::start("two-texts", &[]);
+    let session = daemon.open_session();
+    let id = prompt(&mut daemon, &session, "SCENARIO:two-texts", "build");
+    let (events, _) = daemon.until_response(&id);
+    let texts: Vec<_> = events.iter().filter_map(|e| e["text"].as_str()).collect();
+    assert_eq!(texts, ["one", "\n\ntwo", "three"]);
+    assert!(daemon.close().success());
+}
+
 /// A hit limit becomes one `quota_exhausted` event, not an error.
 #[test]
 fn rate_limit_becomes_a_quota_event() {
@@ -443,28 +458,6 @@ fn bad_requests_get_errors() {
         assert_eq!(response["error"]["code"], -32602, "{key}={value}");
     }
     daemon.notify("driver/shutdown", &Value::Null);
-    assert!(daemon.close().success());
-}
-
-/// Claude Code reports the running total of a resumed session, and the daemon
-/// adds `usage` events up, so each event must carry only its turn's cost.
-#[test]
-fn usage_carries_the_cost_of_the_turn_not_of_the_session() {
-    let mut daemon = Daemon::start("cost", &[]);
-    let session = daemon.open_session();
-    let costs: Vec<Value> = (0..3)
-        .map(|_| {
-            let id = prompt(&mut daemon, &session, "SCENARIO:running-total", "build");
-            let (events, _) = daemon.until_response(&id);
-            events
-                .iter()
-                .find(|event| event["type"] == "usage")
-                .expect("no usage event")["cost_micros"]
-                .clone()
-        })
-        .collect();
-    // Totals are 0.25, 1.00 and 2.25 dollars.
-    assert_eq!(costs, [json!(250_000), json!(750_000), json!(1_250_000)]);
     assert!(daemon.close().success());
 }
 
