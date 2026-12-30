@@ -91,7 +91,7 @@ A step that fails says why on stderr. The browser must be on the same computer, 
 
 ## Good to know
 
-- The cost is Claude Code's own estimate, not your bill.
+- The cost is Claude Code's own estimate, not your bill. Claude Code tells what a whole conversation cost, so the driver keeps how much of it was already counted, in `~/.claude/projects/ruvi-harness-claude-driver`.
 - Cancel stops Claude Code, by force after 10 seconds.
 - Logs go to the agent's log in the harness.
 

@@ -5,11 +5,15 @@ use std::io::Write;
 use serde_json::{Value, json};
 
 use super::{Pending, Turn};
+use crate::events::AgentEvent;
 use crate::rpc::{self, DecodeError, Incoming, Line, codes};
 use crate::{protocol, tools, translate};
 
 /// Decision value that allows a tool; anything else denies it.
 const DECISION_ALLOW: &str = "allow";
+
+/// Between two texts of the agent.
+const PARAGRAPH: &str = "\n\n";
 
 impl<W: Write> Turn<'_, '_, W> {
     pub(super) fn on_daemon(&mut self, line: Result<Line, String>) {
@@ -76,7 +80,7 @@ impl<W: Write> Turn<'_, '_, W> {
         let params = json!({
             "sessionId": self.session_id,
             "tool": tool,
-            "summary": translate::summarize(&input),
+            "summary": translate::summarize(&input, self.cwd),
             "input": input,
             "toolUseId": tool_use_id,
         });
@@ -129,6 +133,29 @@ impl<W: Write> Turn<'_, '_, W> {
         });
         if self.send_to_claude(&reply).is_err() {
             self.stop_now();
+        }
+    }
+
+    /// Tells the daemon what the agent did. Claude Code gives each text whole,
+    /// and the daemon joins the ones that follow each other: a text right
+    /// after another starts a new paragraph.
+    pub(super) fn show(&mut self, events: Vec<AgentEvent>) {
+        for mut event in events {
+            let after_text = self.after_text;
+            self.after_text = false;
+            if let AgentEvent::TextDelta { text } = &mut event {
+                self.after_text = true;
+                if after_text {
+                    text.insert_str(0, PARAGRAPH);
+                }
+            }
+            self.emit(&event);
+        }
+    }
+
+    pub(super) fn emit(&mut self, event: &AgentEvent) {
+        if let Ok(params) = serde_json::to_value(event) {
+            let _ = self.ctx.out.notify(protocol::EVENT, &params);
         }
     }
 }

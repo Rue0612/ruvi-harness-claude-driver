@@ -23,7 +23,6 @@ use crate::cost::CostMeter;
 use crate::events::{AgentEvent, QuotaExhausted};
 use crate::inbox::{self, Input};
 use crate::options::Options;
-use crate::protocol;
 use crate::rpc::{Line, Outbox};
 use crate::stderr_capture::{
     STDERR_DRAIN_TIMEOUT, StderrCapture, format_unexpected_exit, spawn_error,
@@ -131,6 +130,8 @@ enum Interrupt {
 struct Turn<'a, 'w, W: Write> {
     ctx: &'a mut TurnCtx<'w, W>,
     session_id: &'a str,
+    /// Where Claude Code runs.
+    cwd: &'a Path,
     mode: Mode,
     servers: &'a [McpServer],
     /// Claude Code reported its tools and all are on the list.
@@ -152,6 +153,8 @@ struct Turn<'a, 'w, W: Write> {
     deadline: Option<Instant>,
     /// Claude Code's release, from `system/init`.
     version: Option<String>,
+    /// The last event was text.
+    after_text: bool,
 }
 
 /// Runs one turn to its end.
@@ -175,6 +178,7 @@ pub fn run<W: Write>(ctx: &mut TurnCtx<'_, W>, request: &TurnRequest<'_>) -> Tur
     let mut turn = Turn {
         ctx,
         session_id: request.session_id,
+        cwd: request.cwd,
         mode: request.spec.mode,
         servers: request.spec.servers,
         tools_checked: false,
@@ -193,6 +197,7 @@ pub fn run<W: Write>(ctx: &mut TurnCtx<'_, W>, request: &TurnRequest<'_>) -> Tur
         failure: None,
         deadline: None,
         version: None,
+        after_text: false,
     };
     let prompt = match request.spec.mode {
         Mode::Plan => format!("{}{}", request.prompt, tools::PLAN_NOTE),
@@ -266,7 +271,7 @@ impl<W: Write> Turn<'_, '_, W> {
             eprintln!("ruvi-harness-claude-driver: Claude Code wrote a line that is not JSON");
             return;
         };
-        match translate::translate(&value, &self.ctx.options.provider_id) {
+        match translate::translate(&value, &self.ctx.options.provider_id, self.cwd) {
             Output::Init {
                 session_id,
                 tools,
@@ -281,7 +286,7 @@ impl<W: Write> Turn<'_, '_, W> {
             Output::PermissionRequest { tool, .. } if !tools::is_allowed(&tool, self.servers) => {
                 self.fail(tools::outside_the_list(&tool));
             }
-            Output::Events(events) => events.iter().for_each(|e| self.emit(e)),
+            Output::Events(events) => self.show(events),
             Output::NotSignedIn => self.login = Login::Ended,
             Output::Quota { paid, .. } if paid && self.extra_usage => {}
             Output::Quota { quota, paid } => {
@@ -337,12 +342,6 @@ impl<W: Write> Turn<'_, '_, W> {
     fn fail(&mut self, reason: String) {
         self.failure = Some(reason);
         self.stop_now();
-    }
-
-    fn emit(&mut self, event: &AgentEvent) {
-        if let Ok(params) = serde_json::to_value(event) {
-            let _ = self.ctx.out.notify(protocol::EVENT, &params);
-        }
     }
 
     /// Writes one JSON line to Claude Code, if its stdin is still open.
