@@ -264,7 +264,7 @@ fn turn_result(message: &Value) -> TurnResult {
         });
     TurnResult {
         is_error: message["is_error"].as_bool().unwrap_or(false),
-        text: str_at(message, "result").unwrap_or_default().to_owned(),
+        text: str_at(message, "result").map_or_else(|| startup_errors(message), str::to_owned),
         api_error_status: message["api_error_status"]
             .as_u64()
             .and_then(|s| u16::try_from(s).ok()),
@@ -274,6 +274,14 @@ fn turn_result(message: &Value) -> TurnResult {
             .map(str::to_owned),
         usage: usage_event,
     }
+}
+
+/// Why Claude Code could not start the turn. It then leaves `result` out, as
+/// when the conversation to continue is no longer on disk.
+fn startup_errors(message: &Value) -> String {
+    let errors = message["errors"].as_array().into_iter().flatten();
+    let errors: Vec<&str> = errors.filter_map(Value::as_str).collect();
+    errors.join("\n")
 }
 
 fn sum_tokens(usage: &Value, keys: &[&str]) -> Option<u64> {

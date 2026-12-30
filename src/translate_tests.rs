@@ -168,6 +168,23 @@ fn reads_an_error_result() {
     assert_eq!(quota_from_result(&result, PROVIDER), None);
 }
 
+/// Shape taken from Claude Code 2.1.358, asked to continue a conversation that
+/// is not on disk: there is no `result`.
+#[test]
+fn reads_why_a_turn_did_not_start() {
+    let why = "No conversation found with session ID: 11111111-2222-4333-8444-555555555555";
+    let msg = json!({
+        "type": "result", "subtype": "error_during_execution", "is_error": true,
+        "stop_reason": null, "total_cost_usd": 0, "errors": [why],
+        "startup_failure_reason": "resume_target_not_found"
+    });
+    let Output::Result(result) = translate(&msg, PROVIDER, Path::new(CWD)) else {
+        panic!("expected result")
+    };
+    assert!(result.is_error);
+    assert_eq!(result.text, why);
+}
+
 #[test]
 fn counts_cache_tokens_and_cost() {
     let msg = json!({
