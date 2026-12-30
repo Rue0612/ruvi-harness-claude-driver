@@ -131,6 +131,8 @@ enum Interrupt {
 struct Turn<'a, 'w, W: Write> {
     ctx: &'a mut TurnCtx<'w, W>,
     session_id: &'a str,
+    /// Where Claude Code runs.
+    cwd: &'a Path,
     mode: Mode,
     servers: &'a [McpServer],
     /// Claude Code reported its tools and all are on the list.
@@ -175,6 +177,7 @@ pub fn run<W: Write>(ctx: &mut TurnCtx<'_, W>, request: &TurnRequest<'_>) -> Tur
     let mut turn = Turn {
         ctx,
         session_id: request.session_id,
+        cwd: request.cwd,
         mode: request.spec.mode,
         servers: request.spec.servers,
         tools_checked: false,
@@ -266,7 +269,7 @@ impl<W: Write> Turn<'_, '_, W> {
             eprintln!("ruvi-harness-claude-driver: Claude Code wrote a line that is not JSON");
             return;
         };
-        match translate::translate(&value, &self.ctx.options.provider_id) {
+        match translate::translate(&value, &self.ctx.options.provider_id, self.cwd) {
             Output::Init {
                 session_id,
                 tools,

@@ -5,18 +5,22 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use std::path::Path;
+
 use serde_json::Value;
 
 use crate::events::{AgentEvent, QuotaExhausted};
 
 /// Longest tool-call summary sent to the daemon, in characters.
 const MAX_SUMMARY_CHARS: usize = 120;
+/// The tool input fields that hold one path.
+const PATH_FIELDS: [&str; 3] = ["file_path", "notebook_path", "path"];
 /// Tool input fields tried, in order, to summarize a tool call.
 const SUMMARY_FIELDS: &[&str] = &[
     "command",
-    "file_path",
-    "notebook_path",
-    "path",
+    PATH_FIELDS[0],
+    PATH_FIELDS[1],
+    PATH_FIELDS[2],
     "pattern",
     "url",
     "query",
@@ -120,9 +124,9 @@ pub enum Output {
     Ignored,
 }
 
-/// Translates one stream-json value.
+/// Translates one stream-json value of a turn that runs in `cwd`.
 #[must_use]
-pub fn translate(message: &Value, provider_id: &str) -> Output {
+pub fn translate(message: &Value, provider_id: &str, cwd: &Path) -> Output {
     match str_at(message, "type") {
         Some("system") if str_at(message, "subtype") == Some("init") => Output::Init {
             session_id: str_at(message, "session_id").unwrap_or_default().to_owned(),
@@ -136,7 +140,7 @@ pub fn translate(message: &Value, provider_id: &str) -> Output {
         Some("assistant") if str_at(message, "error") == Some(NOT_SIGNED_IN) => Output::NotSignedIn,
         // The result says it too, and these are not the agent's words.
         Some("assistant") if str_at(message, "error") == Some(LIMITED) => Output::Ignored,
-        Some("assistant") => Output::Events(assistant_events(&message["message"]["content"])),
+        Some("assistant") => Output::Events(assistant_events(&message["message"]["content"], cwd)),
         Some("rate_limit_event") => rate_limit(&message["rate_limit_info"], provider_id),
         Some("control_request") => control_request(message),
         Some("control_cancel_request") => {
@@ -172,7 +176,7 @@ pub fn is_plan_over(result: &TurnResult) -> bool {
         && kind.is_none_or(|kind| kind == PLAN_RAN_OUT)
 }
 
-fn assistant_events(content: &Value) -> Vec<AgentEvent> {
+fn assistant_events(content: &Value, cwd: &Path) -> Vec<AgentEvent> {
     let Some(blocks) = content.as_array() else {
         return Vec::new();
     };
@@ -186,7 +190,7 @@ fn assistant_events(content: &Value) -> Vec<AgentEvent> {
                 }),
             Some("tool_use") => Some(AgentEvent::ToolCall {
                 tool: sanitize(str_at(block, "name").unwrap_or("tool")),
-                summary: summarize(&block["input"]),
+                summary: summarize(&block["input"], cwd),
             }),
             _ => None,
         })
@@ -294,14 +298,22 @@ fn cost_micros(dollars: Option<f64>) -> Option<u64> {
     }
 }
 
-/// A one-line summary of a tool call's input.
+/// A one-line summary of a tool call's input. A file in `cwd` is named from
+/// there: a worktree's own path is so long that the cut would leave no name.
 #[must_use]
-pub fn summarize(input: &Value) -> String {
-    SUMMARY_FIELDS
+pub fn summarize(input: &Value, cwd: &Path) -> String {
+    let field = SUMMARY_FIELDS
         .iter()
-        .find_map(|key| str_at(input, key))
-        .map(sanitize)
-        .unwrap_or_default()
+        .find_map(|key| Some((*key, str_at(input, key)?)));
+    let Some((key, text)) = field else {
+        return String::new();
+    };
+    let inside = PATH_FIELDS
+        .contains(&key)
+        .then(|| Path::new(text).strip_prefix(cwd).ok()?.to_str())
+        .flatten()
+        .filter(|inside| !inside.is_empty());
+    sanitize(inside.unwrap_or(text))
 }
 
 /// Replaces control characters with spaces and caps the length.

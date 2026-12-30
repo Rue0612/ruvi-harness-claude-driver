@@ -76,7 +76,7 @@ impl<W: Write> Turn<'_, '_, W> {
         let params = json!({
             "sessionId": self.session_id,
             "tool": tool,
-            "summary": translate::summarize(&input),
+            "summary": translate::summarize(&input, self.cwd),
             "input": input,
             "toolUseId": tool_use_id,
         });

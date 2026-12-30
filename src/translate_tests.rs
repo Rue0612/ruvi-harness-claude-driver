@@ -3,6 +3,7 @@ use serde_json::json;
 use super::*;
 
 const PROVIDER: &str = "claude";
+const CWD: &str = "/work";
 
 /// Shape taken from Claude Code 2.1 `system/init`.
 #[test]
@@ -12,7 +13,7 @@ fn reads_session_and_tools_from_init() {
         "tools": ["Read", "Glob"], "permissionMode": "default"
     });
     assert_eq!(
-        translate(&init, PROVIDER),
+        translate(&init, PROVIDER, Path::new(CWD)),
         Output::Init {
             session_id: "abc".into(),
             tools: Some(vec!["Read".into(), "Glob".into()]),
@@ -32,7 +33,7 @@ fn turns_assistant_blocks_into_text_and_tool_events() {
         ]}
     });
     assert_eq!(
-        translate(&msg, PROVIDER),
+        translate(&msg, PROVIDER, Path::new(CWD)),
         Output::Events(vec![
             AgentEvent::TextDelta {
                 text: "Looking.".into()
@@ -55,14 +56,31 @@ fn an_ended_login_is_not_the_agents_text() {
             { "type": "text", "text": "Not logged in · Please run /login" }
         ]}
     });
-    assert_eq!(translate(&msg, PROVIDER), Output::NotSignedIn);
+    assert_eq!(
+        translate(&msg, PROVIDER, Path::new(CWD)),
+        Output::NotSignedIn
+    );
 }
 
 #[test]
 fn long_summaries_are_cut() {
-    let summary = summarize(&json!({ "command": "x".repeat(500) }));
+    let summary = summarize(&json!({ "command": "x".repeat(500) }), Path::new(CWD));
     assert_eq!(summary.chars().count(), MAX_SUMMARY_CHARS + 1);
     assert!(summary.ends_with('…'));
+}
+
+/// A worktree's path takes most of a summary, and the name comes last.
+#[test]
+fn files_of_the_worktree_are_named_from_there() {
+    let deep = format!("/{}", "d".repeat(MAX_SUMMARY_CHARS));
+    let named = |field: &str, path: &str| summarize(&json!({ field: path }), Path::new(&deep));
+    for field in PATH_FIELDS {
+        assert_eq!(named(field, &format!("{deep}/src/lib.rs")), "src/lib.rs");
+    }
+    assert_eq!(named("file_path", "/etc/passwd"), "/etc/passwd");
+    assert_eq!(named("command", "/bin/ls"), "/bin/ls");
+    let beside = format!("{deep}er/a.rs");
+    assert!(named("file_path", &beside).starts_with(&deep[..MAX_SUMMARY_CHARS]));
 }
 
 /// Shape from the Agent SDK's control protocol (`can_use_tool`).
@@ -74,7 +92,7 @@ fn reads_permission_requests() {
                      "input": { "command": "cargo test" }, "tool_use_id": "tu1" }
     });
     assert_eq!(
-        translate(&msg, PROVIDER),
+        translate(&msg, PROVIDER, Path::new(CWD)),
         Output::PermissionRequest {
             request_id: "r7".into(),
             tool: "Bash".into(),
@@ -85,7 +103,7 @@ fn reads_permission_requests() {
     let other = json!({ "type": "control_request", "request_id": "r8",
                         "request": { "subtype": "hook_callback" } });
     assert_eq!(
-        translate(&other, PROVIDER),
+        translate(&other, PROVIDER, Path::new(CWD)),
         Output::UnsupportedRequest {
             request_id: "r8".into(),
             subtype: "hook_callback".into()
@@ -97,7 +115,7 @@ fn reads_permission_requests() {
 fn rejected_rate_limit_is_a_quota_event() {
     let msg = json!({ "type": "rate_limit_event",
                       "rate_limit_info": { "status": "rejected", "rateLimitType": "five_hour" } });
-    let Output::Quota { quota, paid } = translate(&msg, PROVIDER) else {
+    let Output::Quota { quota, paid } = translate(&msg, PROVIDER, Path::new(CWD)) else {
         panic!("expected quota")
     };
     assert!(!paid && !quota.extra_usage);
@@ -105,7 +123,10 @@ fn rejected_rate_limit_is_a_quota_event() {
     assert!(quota.recoverable);
     let warning = json!({ "type": "rate_limit_event",
                           "rate_limit_info": { "status": "allowed_warning" } });
-    assert_eq!(translate(&warning, PROVIDER), Output::Ignored);
+    assert_eq!(
+        translate(&warning, PROVIDER, Path::new(CWD)),
+        Output::Ignored
+    );
 }
 
 /// Shapes taken from Claude Code 2.1.358 against a stand-in for the API.
@@ -114,17 +135,17 @@ fn tells_extra_usage_and_a_busy_server_apart_from_the_plan() {
     let paid = json!({ "type": "rate_limit_event", "rate_limit_info": {
         "status": "rejected", "resetsAt": 1_798_385_080_u64, "rateLimitType": "five_hour",
         "overageStatus": "allowed", "isUsingOverage": true } });
-    let Output::Quota { quota, paid } = translate(&paid, PROVIDER) else {
+    let Output::Quota { quota, paid } = translate(&paid, PROVIDER, Path::new(CWD)) else {
         panic!("expected quota")
     };
     assert!(paid && quota.extra_usage);
     let busy = json!({ "type": "rate_limit_event",
                        "rate_limit_info": { "status": "rejected", "isUsingOverage": false } });
-    assert_eq!(translate(&busy, PROVIDER), Output::Ignored);
+    assert_eq!(translate(&busy, PROVIDER, Path::new(CWD)), Output::Ignored);
     let words = json!({ "type": "assistant", "error": "rate_limit",
         "message": { "content": [{ "type": "text", "text": "You've hit your 5-hour limit" }] } });
     assert_eq!(
-        translate(&words, PROVIDER),
+        translate(&words, PROVIDER, Path::new(CWD)),
         Output::Ignored,
         "not the agent's"
     );
@@ -139,7 +160,7 @@ fn reads_an_error_result() {
         "api_error_status": null, "terminal_reason": "api_error", "total_cost_usd": 0,
         "usage": { "input_tokens": 0, "output_tokens": 0 }
     });
-    let Output::Result(result) = translate(&msg, PROVIDER) else {
+    let Output::Result(result) = translate(&msg, PROVIDER, Path::new(CWD)) else {
         panic!("expected result")
     };
     assert!(result.is_error);
@@ -155,7 +176,7 @@ fn counts_cache_tokens_and_cost() {
         "usage": { "input_tokens": 10, "cache_read_input_tokens": 100,
                    "cache_creation_input_tokens": 5, "output_tokens": 7 }
     });
-    let Output::Result(result) = translate(&msg, PROVIDER) else {
+    let Output::Result(result) = translate(&msg, PROVIDER, Path::new(CWD)) else {
         panic!("expected result")
     };
     assert_eq!(result.stop_reason.as_deref(), Some("end_turn"));
@@ -176,7 +197,7 @@ fn absent_usage_and_cost_fields_stay_none() {
         "type": "result", "is_error": false, "result": "done", "stop_reason": "end_turn",
         "usage": { "input_tokens": 42 }
     });
-    let Output::Result(result) = translate(&partial, PROVIDER) else {
+    let Output::Result(result) = translate(&partial, PROVIDER, Path::new(CWD)) else {
         panic!("expected result")
     };
     assert_eq!(
@@ -193,7 +214,7 @@ fn absent_usage_and_cost_fields_stay_none() {
         "type": "result", "is_error": false, "result": "done",
         "total_cost_usd": 0.05
     });
-    let Output::Result(result) = translate(&cost_only, PROVIDER) else {
+    let Output::Result(result) = translate(&cost_only, PROVIDER, Path::new(CWD)) else {
         panic!("expected result")
     };
     assert_eq!(
@@ -210,7 +231,7 @@ fn absent_usage_and_cost_fields_stay_none() {
         "type": "result", "is_error": false, "result": "done",
         "usage": {}
     });
-    let Output::Result(result) = translate(&empty, PROVIDER) else {
+    let Output::Result(result) = translate(&empty, PROVIDER, Path::new(CWD)) else {
         panic!("expected result")
     };
     assert_eq!(result.usage, None);
@@ -236,11 +257,15 @@ fn http_429_result_is_a_quota_event() {
 #[test]
 fn unknown_types_are_ignored() {
     assert_eq!(
-        translate(&json!({ "type": "future_thing" }), PROVIDER),
+        translate(&json!({ "type": "future_thing" }), PROVIDER, Path::new(CWD)),
         Output::Ignored
     );
     assert_eq!(
-        translate(&json!({ "type": "control_response" }), PROVIDER),
+        translate(
+            &json!({ "type": "control_response" }),
+            PROVIDER,
+            Path::new(CWD)
+        ),
         Output::Ignored
     );
 }
