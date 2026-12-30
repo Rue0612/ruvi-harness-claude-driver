@@ -313,16 +313,17 @@ esac
 }
 
 #[cfg(unix)]
-fn paste(dir: &Path, typed: Option<&str>) -> Output {
+fn paste(dir: &Path, lines: &[&str], close_stdin: bool, timeout_secs: u64) -> Output {
     use std::io::Write as _;
     use std::process::Stdio;
 
     std::fs::write(dir.join("paste"), "").unwrap();
     let claude = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-claude-auth.sh");
+    let timeout = timeout_secs.to_string();
     let mut child = Command::new(env!("CARGO_BIN_EXE_ruvi-harness-claude-driver"))
         .arg("--claude")
         .arg(claude)
-        .args(["--sign-in-timeout", "3", "sign-in", "start-code"])
+        .args(["--sign-in-timeout", &timeout, "sign-in", "start-code"])
         .env("CLAUDE_CONFIG_DIR", dir)
         .env("TMPDIR", dir)
         .stdin(Stdio::piped())
@@ -331,44 +332,111 @@ fn paste(dir: &Path, typed: Option<&str>) -> Output {
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
-    if let Some(typed) = typed {
-        writeln!(stdin, "{typed}").unwrap();
+    for line in lines {
+        writeln!(stdin, "{line}").unwrap();
     }
-    // Held open, as the daemon does.
-    let output = child.wait_with_output().unwrap();
-    drop(stdin);
-    output
+    stdin.flush().unwrap();
+    if close_stdin {
+        drop(stdin);
+        child.wait_with_output().unwrap()
+    } else {
+        // Held open, as the daemon does.
+        let output = child.wait_with_output().unwrap();
+        drop(stdin);
+        output
+    }
+}
+
+#[cfg(unix)]
+fn assert_child_reaped(dir: &Path, label: &str) {
+    let pid = std::fs::read_to_string(dir.join("child.pid")).unwrap();
+    let alive = Command::new("kill")
+        .args(["-0", pid.trim()])
+        .output()
+        .unwrap();
+    assert!(!alive.status.success(), "{label}: child {pid} still alive");
 }
 
 #[cfg(unix)]
 #[test]
 fn signs_in_with_a_pasted_code() {
-    let dir = new_dir("paste");
-    let reports = reports(&paste(&dir, Some("good#state")));
-    assert_eq!(reports[0], json!({ "open": "https://example.com/manual" }));
-    assert_eq!(reports[1]["account"]["plan"], "max");
+    let oversized = format!("SECRET#{}TAIL", "x".repeat(4200));
+    for (name, lines, close_stdin, expect_retry_hint) in [
+        ("open", vec!["good#state"], false, false),
+        ("piped-eof", vec!["good#state"], true, false),
+        (
+            "blank-then-valid",
+            vec!["", "   ", "good#state"],
+            true,
+            false,
+        ),
+        (
+            "malformed-then-valid",
+            vec!["SECRETonly", "SECRET # part", &oversized, "good#state"],
+            true,
+            true,
+        ),
+    ] {
+        let dir = new_dir(&format!("paste-{name}"));
+        let output = paste(&dir, &lines, close_stdin, 5);
+        let parsed = reports(&output);
+        assert_eq!(parsed[0], json!({ "open": "https://example.com/manual" }));
+        assert_eq!(parsed[1]["account"]["plan"], "max");
+        let printed = format!("{output:?}");
+        assert!(!printed.contains("SECRET"), "{name}: {printed}");
+        assert!(!printed.contains("TAIL"), "{name}: {printed}");
+        assert!(!printed.contains("good#state"), "{name}: {printed}");
+        if expect_retry_hint {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains("including the #"), "{name}: {stderr}");
+        }
+    }
 }
 
 #[cfg(unix)]
 #[test]
 fn a_pasted_code_is_never_printed_and_a_missing_one_stops_waiting() {
-    for (name, typed, why) in [
-        ("wrong", Some("SECRET#part"), "Login failed"),
-        ("short", Some("SECRETonly"), "including the #"),
-        ("spaces", Some("SECRET # part"), "including the #"),
-        ("none", None, "timed out"),
+    for (name, lines, why) in [
+        ("wrong", &["SECRET#part"][..], "Login failed"),
+        ("none", &[][..], "timed out"),
     ] {
         let dir = new_dir(name);
-        let output = paste(&dir, typed);
+        let output = paste(&dir, lines, false, 3);
         assert!(!output.status.success(), "{name}: {output:?}");
         let printed = format!("{output:?}");
         assert!(printed.contains(why), "{name}: {printed}");
         assert!(!printed.contains("SECRET"), "{name}: {printed}");
-        let pid = std::fs::read_to_string(dir.join("child.pid")).unwrap();
-        let alive = Command::new("kill")
-            .args(["-0", pid.trim()])
-            .output()
-            .unwrap();
-        assert!(!alive.status.success(), "{name}: child {pid} still alive");
+        assert_child_reaped(&dir, name);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn eof_before_valid_code_cancels_promptly_and_reaps_child() {
+    use std::time::{Duration, Instant};
+
+    for (name, lines, why) in [
+        ("eof-immediate", &[][..], "input closed"),
+        ("eof-after-blank", &["", "  "][..], "input closed"),
+        ("eof-after-short", &["SECRETonly"][..], "including the #"),
+        (
+            "eof-after-spaces",
+            &["SECRET # part"][..],
+            "including the #",
+        ),
+    ] {
+        let dir = new_dir(name);
+        let started = Instant::now();
+        let output = paste(&dir, lines, true, 30);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "{name}: EOF took {elapsed:?}"
+        );
+        assert!(!output.status.success(), "{name}: {output:?}");
+        let printed = format!("{output:?}");
+        assert!(printed.contains(why), "{name}: {printed}");
+        assert!(!printed.contains("SECRET"), "{name}: {printed}");
+        assert_child_reaped(&dir, name);
     }
 }
