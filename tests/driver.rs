@@ -229,6 +229,19 @@ fn cancel_interrupts_the_turn() {
     assert!(daemon.close().success());
 }
 
+/// Claude Code gives whole texts, and the daemon joins the deltas that follow
+/// each other: "one" and "two" were shown as "onetwo".
+#[test]
+fn a_text_after_a_text_is_a_new_paragraph() {
+    let mut daemon = Daemon::start("two-texts", &[]);
+    let session = daemon.open_session();
+    let id = prompt(&mut daemon, &session, "SCENARIO:two-texts", "build");
+    let (events, _) = daemon.until_response(&id);
+    let texts: Vec<_> = events.iter().filter_map(|e| e["text"].as_str()).collect();
+    assert_eq!(texts, ["one", "\n\ntwo", "three"]);
+    assert!(daemon.close().success());
+}
+
 /// A hit limit becomes one `quota_exhausted` event, not an error.
 #[test]
 fn rate_limit_becomes_a_quota_event() {
