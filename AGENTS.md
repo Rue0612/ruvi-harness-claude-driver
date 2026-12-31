@@ -23,7 +23,9 @@ Read `README.md` and `ruvi-sidecar.toml` before changing an area. Code cites the
 ## Workflow
 
 - Security comes first. For any other design decision that is hard to reverse, recommend an option and wait. When it is cheap to reverse, take your recommendation and say so. Ask one question at a time.
-- Fix bugs by testing hypotheses, and add a regression test using the fake `claude` harness in `tests/`.
+- Fix bugs by testing hypotheses, and add a regression test using the fake `claude` harness in `tests/`. No workarounds: fix the cause where it lives. If only a workaround is possible, say so and ask first.
+- Say what a change does to a security rule, looser or stricter, before anybody merges it.
+- Everything in the repository is in English.
 - Sign every commit. Hand over a PR only when CI is green.
 
 ## Checks
