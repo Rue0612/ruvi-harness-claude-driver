@@ -10,6 +10,7 @@ use crate::events::{AgentEvent, QuotaExhausted};
 use crate::options::BuildPermissionMode;
 use crate::probe::Model;
 use crate::protocol;
+use crate::rpc::codes;
 use crate::server::{InitializeParams, PromptMode, PromptParams, SessionOpenParams};
 use crate::tools::{self, McpServer};
 
@@ -34,6 +35,13 @@ fn protocol_version_and_methods_match_contract() {
         f["methods"]["request_permission"],
         protocol::REQUEST_PERMISSION
     );
+}
+
+#[test]
+fn prompt_error_codes_match_contract() {
+    let errors = &fixture()["prompt_errors"];
+    assert_eq!(errors["not_signed_in"], codes::NOT_SIGNED_IN);
+    assert_eq!(errors["conversation_lost"], codes::CONVERSATION_LOST);
 }
 
 #[test]

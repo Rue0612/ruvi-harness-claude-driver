@@ -10,6 +10,10 @@
     "event": "driver/event",
     "request_permission": "driver/request_permission"
   },
+  "prompt_errors": {
+    "not_signed_in": -32002,
+    "conversation_lost": -32003
+  },
   "initialize": {
     "request": {
       "protocolVersion": 1
