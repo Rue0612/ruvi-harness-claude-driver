@@ -88,6 +88,8 @@ pub enum TurnEnd {
     Failed(String),
     /// The same, because the user must sign in first.
     NotSignedIn(String),
+    /// The same: Claude Code lost the conversation. It read and spent nothing.
+    ConversationLost(String),
     /// The daemon closed or asked for shutdown; exit after cleanup.
     Shutdown,
 }
@@ -443,6 +445,9 @@ impl<W: Write> Turn<'_, '_, W> {
                 &stderr,
             ));
         };
+        if result.conversation_lost && self.interrupt != Interrupt::User {
+            return TurnEnd::ConversationLost(format!("Claude Code: {}", result.text));
+        }
         let ran_out = translate::is_plan_over(&result);
         // Told also when the turn ended before the interrupt: the next one
         // would cost money. A limit that stopped nothing is no news.

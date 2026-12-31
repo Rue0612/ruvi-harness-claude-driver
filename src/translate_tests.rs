@@ -183,6 +183,7 @@ fn reads_why_a_turn_did_not_start() {
     };
     assert!(result.is_error);
     assert_eq!(result.text, why);
+    assert!(result.conversation_lost);
 }
 
 #[test]

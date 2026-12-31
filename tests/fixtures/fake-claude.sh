@@ -113,6 +113,10 @@ case "$first" in
     init '"Read"'
     printf '{"type":"assistant","error":"authentication_failed","message":{"content":[{"type":"text","text":"Not logged in"}]}}\n'
     result true "Not logged in" api_error "" ;;
+  *SCENARIO:lost*)
+    # Like Claude Code 2.1.358 when the conversation is not on disk: no init.
+    printf '{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"stop_reason":null,"total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0},"errors":["No conversation found"],"startup_failure_reason":"resume_target_not_found"}\n'
+    exit 1 ;;
   *SCENARIO:crash-stderr*)
     init '"Read"'
     printf 'network panic\nunexpected EOF\n' >&2

@@ -87,6 +87,8 @@ They go in the agent's `args`.
 
 When Claude Code has no login that works during a turn, the prompt is answered with the error code `-32002`, and the harness asks you to sign in again.
 
+When Claude Code no longer has the conversation, the error code is `-32003`. Nothing of the message reached Claude then, and nothing was spent. A harness with its decision 0138 asks whether to go on in a new conversation, and an older one shows the message.
+
 A step that fails says why on stderr. The browser must be on the same computer, because Claude Code waits for its answer on `localhost`.
 
 ## Good to know

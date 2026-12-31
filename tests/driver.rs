@@ -315,6 +315,21 @@ fn an_ended_login_answers_with_its_own_error() {
     assert!(daemon.close().success());
 }
 
+/// A conversation that is gone gets an error of its own and nothing else, so
+/// the harness can offer a new one and send the message again.
+#[test]
+fn a_lost_conversation_answers_with_its_own_error() {
+    let mut daemon = Daemon::start("lost", &[]);
+    let session = daemon.open_session();
+    let id = prompt(&mut daemon, &session, "SCENARIO:lost", "build");
+    let (events, response) = daemon.until_response(&id);
+    assert_eq!(response["error"]["code"], -32003);
+    let message = &response["error"]["message"];
+    assert_eq!(message, "Claude Code: No conversation found");
+    assert_eq!(events, Vec::<Value>::new());
+    assert!(daemon.close().success());
+}
+
 /// Claude Code errors and crashes answer the prompt with
 /// an error, and the driver keeps serving.
 #[test]
