@@ -41,6 +41,9 @@ const MICROS_PER_DOLLAR: f64 = 1_000_000.0;
 /// `error` of the message Claude Code writes in the agent's place when nobody
 /// is signed in, or the login ended.
 const NOT_SIGNED_IN: &str = "authentication_failed";
+/// `startup_failure_reason` when the conversation to go on with is not on
+/// disk, or its file has none in it.
+const NOTHING_TO_RESUME: &str = "resume_target_not_found";
 /// How the `terminal_reason` of an interrupted turn starts.
 const ABORTED_START: &str = "aborted";
 /// `rate_limit_event` status that means the limit was hit.
@@ -59,6 +62,8 @@ pub struct TurnResult {
     pub api_error: Option<String>,
     /// Why the turn ended (`terminal_reason`, falling back to `stop_reason`).
     pub stop_reason: Option<String>,
+    /// The turn did not start, because the conversation is gone.
+    pub conversation_lost: bool,
     /// Token and cost accounting.
     pub usage: Option<AgentEvent>,
 }
@@ -272,6 +277,7 @@ fn turn_result(message: &Value) -> TurnResult {
         stop_reason: str_at(message, "terminal_reason")
             .or_else(|| str_at(message, "stop_reason"))
             .map(str::to_owned),
+        conversation_lost: str_at(message, "startup_failure_reason") == Some(NOTHING_TO_RESUME),
         usage: usage_event,
     }
 }

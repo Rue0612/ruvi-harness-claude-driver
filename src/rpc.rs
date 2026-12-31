@@ -29,6 +29,9 @@ pub mod codes {
     pub const BUSY: i64 = -32001;
     /// Claude Code has no login that Anthropic accepts: the user must sign in.
     pub const NOT_SIGNED_IN: i64 = -32002;
+    /// Claude Code no longer has the session's conversation, and nothing of the
+    /// message reached the model (harness decision `0138`).
+    pub const CONVERSATION_LOST: i64 = -32003;
 }
 
 /// One decoded line received from the daemon.
