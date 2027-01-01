@@ -22,9 +22,11 @@ pub struct Daemon {
     pub dir: PathBuf,
     /// File where the fake Claude Code records its arguments.
     pub claude_log: PathBuf,
+    /// File where it records the message of each run.
+    prompt_log: PathBuf,
 }
 
-fn fake_claude() -> PathBuf {
+pub fn fake_claude() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-claude.sh")
 }
 
@@ -78,6 +80,7 @@ impl Daemon {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let claude_log = dir.join("claude-args.log");
+        let prompt_log = dir.join("claude-prompts.log");
         let stderr = match stderr_file {
             Some(path) => Stdio::from(std::fs::File::create(path).unwrap()),
             None => Stdio::inherit(),
@@ -88,6 +91,7 @@ impl Daemon {
             .args(args)
             .current_dir(&dir)
             .env("FAKE_CLAUDE_LOG", &claude_log)
+            .env("FAKE_CLAUDE_PROMPT_LOG", &prompt_log)
             .env("HOME", &dir)
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
@@ -115,6 +119,7 @@ impl Daemon {
             next_id: 0,
             dir,
             claude_log,
+            prompt_log,
         }
     }
 
@@ -175,11 +180,12 @@ impl Daemon {
 
     /// Arguments of every fake Claude Code run so far.
     pub fn claude_runs(&self) -> Vec<String> {
-        std::fs::read_to_string(&self.claude_log)
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_owned)
-            .collect()
+        lines(&self.claude_log)
+    }
+
+    /// The message that each of them got.
+    pub fn claude_prompts(&self) -> Vec<String> {
+        lines(&self.prompt_log)
     }
 
     /// Closes stdin and waits for the driver to exit.
@@ -187,4 +193,9 @@ impl Daemon {
         drop(self.stdin.take());
         self.child.wait().unwrap()
     }
+}
+
+fn lines(file: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    text.lines().map(str::to_owned).collect()
 }

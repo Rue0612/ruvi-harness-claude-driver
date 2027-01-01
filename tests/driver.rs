@@ -5,6 +5,8 @@
 
 #[path = "driver/cost.rs"]
 mod cost;
+#[path = "driver/first_turn.rs"]
+mod first_turn;
 mod support;
 
 use serde_json::{Value, json};

@@ -246,7 +246,7 @@ impl<W: Write> Driver<W> {
         let Some(session) = self.sessions.get_mut(&params.session_id) else {
             return self.reply_error(id, codes::INVALID_PARAMS, "unknown sessionId");
         };
-        let prompt = match session.capsule_context.take() {
+        let prompt = match session.capsule_context.as_deref() {
             Some(context) => format!("{context}\n\n{}", params.prompt),
             None => params.prompt,
         };
@@ -279,9 +279,17 @@ impl<W: Write> Driver<W> {
             cost: &mut session.cost,
         };
         let end = turn::run(&mut ctx, &request);
-        // Claude Code writes the session file as soon as the turn starts, so
-        // later turns resume it even when this one failed.
-        session.started = true;
+        // Claude Code stores a session as soon as its turn starts, and then
+        // refuses to create that id again, also when the turn failed or was
+        // cancelled. A turn that ended before that is created again.
+        let answered = matches!(&end, TurnEnd::Finished(reason) if reason != turn::STOP_CANCELLED);
+        if !session.started
+            && (answered
+                || session_id::may_be_stored(&params.session_id, std::env::home_dir().as_deref()))
+        {
+            session.started = true;
+            session.capsule_context = None;
+        }
         match end {
             TurnEnd::Finished(stop_reason) => {
                 let _ = self.out.respond(id, &json!({ "stopReason": stop_reason }));
