@@ -331,7 +331,7 @@ pub fn summarize(input: &Value, cwd: &Path) -> String {
 }
 
 /// Replaces control characters with spaces and caps the length.
-fn sanitize(text: &str) -> String {
+pub(crate) fn sanitize(text: &str) -> String {
     let mut out: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })

@@ -15,7 +15,7 @@ use crate::options::Options;
 use crate::rpc::{self, DecodeError, Incoming, Line, Outbox, codes};
 use crate::tools::McpServer;
 use crate::turn::{self, TurnCtx, TurnEnd, TurnRequest};
-use crate::{probe, protocol, session_id};
+use crate::{plan_usage, probe, protocol, session_id};
 
 /// A session the daemon opened.
 struct Session {
@@ -146,6 +146,7 @@ impl<W: Write> Driver<W> {
                 Ok(p) => return self.prompt(id, p),
                 Err(err) => Err(err),
             },
+            protocol::PLAN_USAGE => self.plan_usage(),
             protocol::FORK => Err((
                 codes::METHOD_NOT_FOUND,
                 "this driver does not fork sessions".into(),
@@ -188,7 +189,15 @@ impl<W: Write> Driver<W> {
             "supportsRollback": false,
             "supportsQuotaSignals": true,
             "supportsImages": true,
+            "supportsPlanUsage": true,
         }))
+    }
+
+    fn plan_usage(&self) -> Result<Value, (i64, String)> {
+        let cwd = std::env::current_dir().map_err(|err| (codes::CLAUDE_ERROR, err.to_string()))?;
+        let plan =
+            plan_usage::ask(&self.options, &cwd).map_err(|err| (codes::CLAUDE_ERROR, err))?;
+        Ok(json!({ "plan": plan }))
     }
 
     fn session_open(&mut self, params: SessionOpenParams) -> Result<Value, (i64, String)> {

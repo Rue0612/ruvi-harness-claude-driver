@@ -7,7 +7,7 @@
 
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::Child;
+use std::process::{Child, Command};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -68,7 +68,14 @@ enum WaitError {
 
 /// Runs the probe in `cwd`.
 pub fn run(options: &Options, cwd: &Path) -> Result<Capabilities, String> {
-    let mut child = claude_cmd::command(options, &claude_cmd::probe_args(), cwd)
+    let command = claude_cmd::command(options, &claude_cmd::probe_args(), cwd);
+    parse(&ask(options, command, &json!({ "subtype": "initialize" }))?)
+}
+
+/// Starts `command`, a Claude Code that gets no prompt, and answers what it
+/// says to the one control request `request`.
+pub fn ask(options: &Options, mut command: Command, request: &Value) -> Result<Value, String> {
+    let mut child = command
         .spawn()
         .map_err(|err| spawn_error(&options.claude, &err))?;
     let (Some(mut stdin), Some(stdout), Some(stderr)) =
@@ -84,7 +91,7 @@ pub fn run(options: &Options, cwd: &Path) -> Result<Capabilities, String> {
     let request = json!({
         "type": "control_request",
         "request_id": PROBE_REQUEST_ID,
-        "request": { "subtype": "initialize" },
+        "request": request,
     });
     let sent = writeln!(stdin, "{request}").and_then(|()| stdin.flush());
     // Closing stdin lets Claude Code exit after it answers.
@@ -98,7 +105,7 @@ pub fn run(options: &Options, cwd: &Path) -> Result<Capabilities, String> {
         Ok(response) => {
             let _ = child.kill();
             let _ = child.wait();
-            parse(&response)
+            Ok(response)
         }
         Err(err) => Err(classify_wait_error(err, &mut child, stderr_capture)),
     }

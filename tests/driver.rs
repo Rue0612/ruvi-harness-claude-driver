@@ -7,6 +7,8 @@
 mod cost;
 #[path = "driver/first_turn.rs"]
 mod first_turn;
+#[path = "driver/plan_usage.rs"]
+mod plan_usage;
 mod support;
 
 use serde_json::{Value, json};
@@ -34,6 +36,7 @@ fn initialize_returns_claude_models() {
             "supportsRollback": false,
             "supportsQuotaSignals": true,
             "supportsImages": true,
+            "supportsPlanUsage": true,
         })
     );
     let bad = daemon.request("driver/initialize", &json!({ "protocolVersion": 2 }));
