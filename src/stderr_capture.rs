@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
-use std::process::{ChildStderr, ExitStatus};
+use std::process::{Child, ChildStderr, ExitStatus};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -125,6 +125,25 @@ fn decode_tail(bytes: &[u8]) -> String {
         .position(|&b| (b & 0b1100_0000) != 0b1000_0000)
         .unwrap_or(bytes.len());
     String::from_utf8_lossy(&bytes[start..]).into_owned()
+}
+
+/// Waits up to `grace` for `child` to exit, polling every `poll`, then kills
+/// and reaps it. Returns `None` if `try_wait` fails.
+pub fn reap_child(child: &mut Child, grace: Duration, poll: Duration) -> Option<ExitStatus> {
+    let give_up = Instant::now() + grace;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {
+                if Instant::now() >= give_up {
+                    let _ = child.kill();
+                    return child.wait().ok();
+                }
+                thread::sleep(poll);
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 /// Formats a process spawn error, giving actionable guidance when the `claude`
@@ -273,5 +292,35 @@ mod tests {
         assert!(msg.contains("tool_paths"), "{msg}");
         assert!(msg.contains("--claude"), "{msg}");
         assert!(!msg.contains("os error"), "{msg}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reap_child_collects_immediate_exit() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let status = reap_child(
+            &mut child,
+            Duration::from_secs(2),
+            Duration::from_millis(10),
+        );
+        assert!(status.is_some_and(|s| s.success()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reap_child_kills_after_grace_period() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exec sleep 30"])
+            .spawn()
+            .unwrap();
+        let status = reap_child(
+            &mut child,
+            Duration::from_millis(30),
+            Duration::from_millis(10),
+        );
+        assert!(status.is_some_and(|s| !s.success()));
     }
 }
