@@ -12,6 +12,8 @@ pub const SESSION_OPEN: &str = "driver/session_open";
 pub const PROMPT: &str = "driver/prompt";
 /// Fork a session (not supported by this driver).
 pub const FORK: &str = "driver/fork";
+/// How much of the user's plan is used. It runs no turn and spends no tokens.
+pub const PLAN_USAGE: &str = "driver/plan_usage";
 /// Notification: cancel the running turn.
 pub const CANCEL: &str = "driver/cancel";
 /// Notification: stop the driver.

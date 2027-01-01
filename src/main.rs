@@ -13,6 +13,7 @@ mod cost;
 mod events;
 mod inbox;
 mod options;
+mod plan_usage;
 mod probe;
 mod protocol;
 mod rpc;

@@ -50,6 +50,13 @@ case "$first" in
     printf '{"type":"control_response","response":{"subtype":"success","request_id":"ruvi-probe","response":{"claude_code_version":"%s","models":[{"value":"sonnet","displayName":"Sonnet","resolvedModel":"claude-sonnet-5"}]}}}\n' "${FAKE_CLAUDE_VERSION-9.9.9}"
     cat > /dev/null
     exit 0 ;;
+  *'"subtype":"get_usage"'*)
+    # Claude Code doesn't ask for the limits while this is set.
+    limits=null
+    if [ -z "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" ] && [ -n "$DISABLE_TELEMETRY" ]; then
+      limits='{"five_hour":{"utilization":38,"resets_at":"2027-01-01T21:40:00.123456+00:00"},"seven_day":{"utilization":62,"resets_at":null},"model_scoped":[{"display_name":"Fable","utilization":90.2,"resets_at":"2027-01-04T09:00:00Z"}]}'
+    fi
+    printf '{"type":"control_response","response":{"subtype":"success","request_id":"ruvi-probe","response":{"subscription_type":"max","rate_limits_available":true,"rate_limits":%s}}}\n' "$limits" ;;
   *SCENARIO:text*)
     init '"Read","Edit","EndConversation","mcp__ruvi-harness__shell"'
     printf '{"type":"assistant","message":{"content":[{"type":"text","text":"hello"},{"type":"tool_use","name":"Read","input":{"file_path":"src/main.rs"}}]}}\n'

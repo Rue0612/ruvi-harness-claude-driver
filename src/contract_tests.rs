@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::claude_cmd::Mode;
 use crate::events::{AgentEvent, QuotaExhausted};
 use crate::options::BuildPermissionMode;
+use crate::plan_usage::{Limit, PlanUsage};
 use crate::probe::Model;
 use crate::protocol;
 use crate::rpc::codes;
@@ -29,6 +30,7 @@ fn protocol_version_and_methods_match_contract() {
     assert_eq!(f["methods"]["prompt"], protocol::PROMPT);
     assert_eq!(f["methods"]["cancel"], protocol::CANCEL);
     assert_eq!(f["methods"]["fork"], protocol::FORK);
+    assert_eq!(f["methods"]["plan_usage"], protocol::PLAN_USAGE);
     assert_eq!(f["methods"]["shutdown"], protocol::SHUTDOWN);
     assert_eq!(f["methods"]["event"], protocol::EVENT);
     assert_eq!(
@@ -60,6 +62,27 @@ fn initialize_contract_decodes_params_and_encodes_models() {
     assert_eq!(
         serde_json::to_value(&models).unwrap(),
         f["initialize"]["response"]["models"]
+    );
+}
+
+#[test]
+fn plan_usage_contract_encodes_the_plan() {
+    let f = fixture();
+    let limit = |name: &str, used_percent, renews_at| Limit {
+        name: name.to_owned(),
+        used_percent,
+        renews_at,
+    };
+    let plan = PlanUsage {
+        name: "Max plan".to_owned(),
+        limits: vec![
+            limit("5 hours", 38, Some(1_798_839_600)),
+            limit("Week", 62, None),
+        ],
+    };
+    assert_eq!(
+        serde_json::to_value(plan).unwrap(),
+        f["plan_usage"]["response"]["plan"]
     );
 }
 
