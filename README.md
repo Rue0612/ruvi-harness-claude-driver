@@ -22,6 +22,7 @@ Runs **Claude Code** as an agent in [ruvi-harness](https://github.com/Rue0612/ru
 - **A repository can't give itself more access.** Its `.claude/` settings and `.mcp.json` are ignored.
 - **Real costs.** Each turn reports its own tokens and cost, so the harness can stop at your limit. Tokens read again from the cache are told apart.
 - **No paid extra usage without your yes.** When your plan runs out, the turn stops and the harness asks you. Claude Code only says that it uses extra usage after the first paid answer, so that one request can still be paid.
+- **Tells how much of your plan is used.** When the harness asks, Claude Code reads it from `api.anthropic.com` with the agents' login. No turn runs and no tokens are spent. Its maker calls this answer experimental, so it may stop working in a later version.
 
 ## Install
 

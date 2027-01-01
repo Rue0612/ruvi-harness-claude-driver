@@ -6,6 +6,7 @@
     "prompt": "driver/prompt",
     "cancel": "driver/cancel",
     "fork": "driver/fork",
+    "plan_usage": "driver/plan_usage",
     "shutdown": "driver/shutdown",
     "event": "driver/event",
     "request_permission": "driver/request_permission"
@@ -32,6 +33,19 @@
       "supportsRollback": false,
       "supportsQuotaSignals": true
     }
+  },
+  "plan_usage": {
+    "request": {},
+    "response": {
+      "plan": {
+        "name": "Max plan",
+        "limits": [
+          { "name": "5 hours", "usedPercent": 38, "renewsAt": 1798839600 },
+          { "name": "Week", "usedPercent": 62, "renewsAt": null }
+        ]
+      }
+    },
+    "response_without_a_plan": { "plan": null }
   },
   "session_open": {
     "request": {

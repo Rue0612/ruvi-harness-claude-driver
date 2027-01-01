@@ -44,7 +44,7 @@ pub const MAX_MODEL_NAME_BYTES: usize = 128;
 const ENV: &[(&str, &str)] = &[
     // No telemetry, error reporting or update checks, so the only egress host
     // it needs is the model API.
-    ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+    (ONLY_THE_MODEL, "1"),
     // The harness's tools are listed up front: loading them on demand needs a
     // tool that is not on the list.
     ("ENABLE_TOOL_SEARCH", "false"),
@@ -55,6 +55,19 @@ const ENV: &[(&str, &str)] = &[
     // the session already remembers, and how to write them is 2 KB in every
     // request.
     ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+];
+
+/// Keeps Claude Code from reading the plan's usage, among much else.
+const ONLY_THE_MODEL: &str = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
+
+/// What takes its place when the plan's usage is asked: the switches it
+/// stands for, one by one. So there is still no telemetry, error report,
+/// feedback or update check, and nothing goes to another site.
+const PLAN_USAGE_ENV: &[(&str, &str)] = &[
+    ("DISABLE_TELEMETRY", "1"),
+    ("DISABLE_ERROR_REPORTING", "1"),
+    ("DISABLE_AUTOUPDATER", "1"),
+    ("DISABLE_FEEDBACK_COMMAND", "1"),
 ];
 
 /// How a turn attaches to Claude Code's session store.
@@ -153,6 +166,15 @@ pub fn turn_args(options: &Options, spec: &TurnSpec<'_>) -> Vec<OsString> {
     };
     args.extend(["--permission-mode".into(), permission_mode.as_flag().into()]);
     args
+}
+
+/// The command that is asked how much of the plan is used. It gets no prompt.
+#[must_use]
+pub fn plan_usage_command(options: &Options, cwd: &Path) -> Command {
+    let mut cmd = command(options, &probe_args(), cwd);
+    cmd.env_remove(ONLY_THE_MODEL)
+        .envs(PLAN_USAGE_ENV.iter().copied());
+    cmd
 }
 
 /// Builds a piped command running `options.claude` with `args` in `cwd`.
@@ -289,6 +311,23 @@ mod tests {
             Some("1".as_ref()),
         );
         assert!(cmd.get_envs().any(|env| env == off));
+    }
+
+    /// Only the question about the plan goes without the one switch, and then
+    /// with each of the others.
+    #[test]
+    fn telemetry_is_off_in_every_run() {
+        let set = |cmd: &Command, name: &str| {
+            cmd.get_envs()
+                .any(|(key, value)| key == name && value == Some("1".as_ref()))
+        };
+        let turn = command(&Options::default(), &[], Path::new("/"));
+        assert!(set(&turn, ONLY_THE_MODEL));
+        let usage = plan_usage_command(&Options::default(), Path::new("/"));
+        assert!(!set(&usage, ONLY_THE_MODEL));
+        for (name, _) in PLAN_USAGE_ENV {
+            assert!(set(&usage, name), "{name}");
+        }
     }
 
     /// No turn may skip the harness's permission prompts.
