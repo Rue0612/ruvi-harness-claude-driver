@@ -6,18 +6,31 @@ if [ -n "$FAKE_CLAUDE_LOG" ]; then
   printf '%s\n' "$*" >> "$FAKE_CLAUDE_LOG"
 fi
 session=""
+create=""
 prev=""
 for arg in "$@"; do
   case "$prev" in --session-id|--resume) session="$arg" ;; esac
+  [ "$prev" = --session-id ] && create=1
   prev="$arg"
 done
+# Like Claude Code, a session is stored once a turn starts, whether or not the
+# turn then succeeds, and a stored id cannot be created again.
+stored="$HOME/.claude/projects/fake/$session.jsonl"
+if [ -n "$create" ] && [ -e "$stored" ]; then
+  printf 'Error: Session ID %s is already in use.\n' "$session" >&2
+  exit 1
+fi
 init() {
+  mkdir -p "${stored%/*}" && : >> "$stored"
   printf '{"type":"system","subtype":"init","session_id":"%s","tools":[%s],"permissionMode":"default"}\n' "$session" "$1"
 }
 result() {
   printf '{"type":"result","subtype":"success","is_error":%s,"result":"%s","terminal_reason":"%s","total_cost_usd":0.5,"usage":{"input_tokens":3,"output_tokens":4}%s}\n' "$1" "$2" "$3" "$4"
 }
 IFS= read -r first || exit 0
+if [ -n "$FAKE_CLAUDE_PROMPT_LOG" ]; then
+  printf '%s\n' "$first" >> "$FAKE_CLAUDE_PROMPT_LOG"
+fi
 case "$first" in
   *SCENARIO:running-total*)
     # Like Claude Code 2.1.277 and later on a resumed session: the cost is
@@ -81,6 +94,9 @@ case "$first" in
     case "$interrupt" in
       *'"subtype":"interrupt"'*) result false "" aborted_streaming "" ;;
     esac ;;
+  *SCENARIO:early-cancel*)
+    # Interrupted before the turn starts: nothing is stored.
+    IFS= read -r _ ;;
   *SCENARIO:quota*)
     init '"Read"'
     printf '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour"},"uuid":"u","session_id":"%s"}\n' "$session"

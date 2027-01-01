@@ -16,7 +16,7 @@ use std::{fs, io};
 const CUMULATIVE_SINCE: (u64, u64, u64) = (2, 1, 277);
 
 /// Where Claude Code keeps its conversations, in the home.
-const CONVERSATIONS: &str = ".claude/projects";
+pub(crate) const CONVERSATIONS: &str = ".claude/projects";
 /// The driver's own folder there.
 const KEPT_DIR: &str = "ruvi-harness-claude-driver";
 /// Longest total read back: the digits of the largest one.

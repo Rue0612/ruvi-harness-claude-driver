@@ -9,10 +9,21 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
+use crate::claude_cmd::Mode;
+use crate::tools;
+
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+/// The content of a turn in `mode`.
+pub(crate) fn of_turn(prompt: &str, mode: Mode, images: &[PathBuf]) -> io::Result<Value> {
+    match mode {
+        Mode::Plan => of(&format!("{prompt}{}", tools::PLAN_NOTE), images),
+        Mode::Build => of(prompt, images),
+    }
+}
+
 /// Plain text without images, else an optional text part and one part per image.
-pub(crate) fn of(prompt: &str, images: &[PathBuf]) -> io::Result<Value> {
+fn of(prompt: &str, images: &[PathBuf]) -> io::Result<Value> {
     if images.is_empty() {
         return Ok(json!(prompt));
     }

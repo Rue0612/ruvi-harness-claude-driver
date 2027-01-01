@@ -1,4 +1,4 @@
-//! Random version 4 UUIDs for new Claude Code sessions.
+//! Claude Code session ids: random version 4 UUIDs.
 //!
 //! Claude Code's `--session-id` takes a UUID. Picking it in the driver lets
 //! `driver/session_open` return the real Claude Code session id before the
@@ -7,6 +7,9 @@
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, Read};
+use std::path::Path;
+
+use crate::cost::CONVERSATIONS;
 
 /// Kernel random source (the driver targets Linux and macOS only).
 const RANDOM_SOURCE: &str = "/dev/urandom";
@@ -49,6 +52,24 @@ pub fn is_uuid(text: &str) -> bool {
             .all(|(g, len)| g.len() == len && g.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// Whether Claude Code may have stored session `id` in `home`, under any of
+/// its project folders. It then refuses `--session-id`. What can't be read
+/// counts as stored: resuming what is not there says so, and the user is asked.
+#[must_use]
+pub fn may_be_stored(id: &str, home: Option<&Path>) -> bool {
+    let Some(projects) = home.map(|home| home.join(CONVERSATIONS)) else {
+        return true;
+    };
+    let file = format!("{id}.jsonl");
+    match std::fs::read_dir(projects) {
+        Ok(mut dirs) => dirs.any(|dir| {
+            dir.and_then(|dir| dir.path().join(&file).try_exists())
+                .unwrap_or_else(|err| err.kind() != io::ErrorKind::NotADirectory)
+        }),
+        Err(err) => err.kind() != io::ErrorKind::NotFound,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,5 +95,25 @@ mod tests {
     fn rejects_non_uuids() {
         assert!(!is_uuid("--dangerously-skip-permissions"));
         assert!(!is_uuid("ffffffff-ffff-4fff-bfff-fffffffffffg"));
+    }
+
+    /// Only a home that was read and has no such file says that it isn't there.
+    #[test]
+    fn a_session_may_be_stored_unless_its_file_is_missing() {
+        let home = std::env::temp_dir().join(format!("ruvi-stored-{}", std::process::id()));
+        let project = home.join(CONVERSATIONS).join("-srv-project");
+        let stored = || may_be_stored("id-1", Some(&home));
+        assert!(!stored(), "nothing was ever stored");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("id-2.jsonl"), "").unwrap();
+        std::fs::write(home.join(CONVERSATIONS).join("a-file"), "").unwrap();
+        assert!(!stored(), "only another one is");
+        std::fs::write(project.join("id-1.jsonl"), "").unwrap();
+        assert!(stored());
+        std::fs::remove_dir_all(home.join(CONVERSATIONS)).unwrap();
+        std::fs::write(home.join(CONVERSATIONS), "not a folder").unwrap();
+        assert!(stored(), "it can't be read");
+        assert!(may_be_stored("id-1", None));
+        std::fs::remove_dir_all(&home).unwrap();
     }
 }

@@ -40,7 +40,7 @@ const EXIT_GRACE: Duration = Duration::from_secs(5);
 /// Poll step while waiting for the process to exit.
 const EXIT_POLL: Duration = Duration::from_millis(20);
 /// Stop reason reported for a cancelled turn.
-const STOP_CANCELLED: &str = "cancelled";
+pub(crate) const STOP_CANCELLED: &str = "cancelled";
 /// Stop reason reported when a limit ended the turn.
 const STOP_QUOTA: &str = "quota_exhausted";
 /// Stop reason used when Claude Code reports none.
@@ -161,6 +161,12 @@ struct Turn<'a, 'w, W: Write> {
 
 /// Runs one turn to its end.
 pub fn run<W: Write>(ctx: &mut TurnCtx<'_, W>, request: &TurnRequest<'_>) -> TurnEnd {
+    let content = match content::of_turn(request.prompt, request.spec.mode, request.images) {
+        Ok(content) => content,
+        Err(err) => {
+            return TurnEnd::Failed(format!("could not send the prompt to Claude Code: {err}"));
+        }
+    };
     let args = claude_cmd::turn_args(ctx.options, &request.spec);
     let mut cmd = claude_cmd::command(ctx.options, &args, request.cwd);
     let mut child = match cmd.spawn() {
@@ -201,18 +207,12 @@ pub fn run<W: Write>(ctx: &mut TurnCtx<'_, W>, request: &TurnRequest<'_>) -> Tur
         version: None,
         after_text: false,
     };
-    let prompt = match request.spec.mode {
-        Mode::Plan => format!("{}{}", request.prompt, tools::PLAN_NOTE),
-        Mode::Build => request.prompt.to_owned(),
-    };
-    let sent = content::of(&prompt, request.images).and_then(|content| {
-        turn.send_to_claude(&json!({
-            "type": "user",
-            "message": { "role": "user", "content": content },
-            "parent_tool_use_id": null,
-            "session_id": request.session_id,
-        }))
-    });
+    let sent = turn.send_to_claude(&json!({
+        "type": "user",
+        "message": { "role": "user", "content": content },
+        "parent_tool_use_id": null,
+        "session_id": request.session_id,
+    }));
     if let Err(err) = sent {
         turn.failure = Some(format!("could not send the prompt to Claude Code: {err}"));
         turn.stop_now();
