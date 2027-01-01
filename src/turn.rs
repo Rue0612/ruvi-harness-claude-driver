@@ -25,7 +25,7 @@ use crate::inbox::{self, Input};
 use crate::options::Options;
 use crate::rpc::{Line, Outbox};
 use crate::stderr_capture::{
-    STDERR_DRAIN_TIMEOUT, StderrCapture, format_unexpected_exit, spawn_error,
+    STDERR_DRAIN_TIMEOUT, StderrCapture, format_unexpected_exit, reap_child, spawn_error,
 };
 use crate::tools::{self, McpServer};
 use crate::translate::{self, Output, TurnResult};
@@ -218,7 +218,7 @@ pub fn run<W: Write>(ctx: &mut TurnCtx<'_, W>, request: &TurnRequest<'_>) -> Tur
         turn.stop_now();
     }
     turn.pump();
-    turn.reap();
+    turn.exit_status = reap_child(&mut turn.child, EXIT_GRACE, EXIT_POLL);
     turn.finish()
 }
 
@@ -391,29 +391,6 @@ impl<W: Write> Turn<'_, '_, W> {
         self.stdin = None;
         self.deadline = None;
         let _ = self.child.kill();
-    }
-
-    /// Waits for the process to exit, killing it after [`EXIT_GRACE`], and
-    /// records its exit status.
-    fn reap(&mut self) {
-        let give_up = Instant::now() + EXIT_GRACE;
-        loop {
-            match self.child.try_wait() {
-                Ok(Some(status)) => {
-                    self.exit_status = Some(status);
-                    return;
-                }
-                Ok(None) => {
-                    if Instant::now() >= give_up {
-                        let _ = self.child.kill();
-                        self.exit_status = self.child.wait().ok();
-                        return;
-                    }
-                    std::thread::sleep(EXIT_POLL);
-                }
-                Err(_) => return,
-            }
-        }
     }
 
     fn finish(mut self) -> TurnEnd {

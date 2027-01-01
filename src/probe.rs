@@ -7,7 +7,7 @@
 
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, Command};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -19,7 +19,7 @@ use crate::inbox::{self, Input};
 use crate::options::Options;
 use crate::rpc::Line;
 use crate::stderr_capture::{
-    STDERR_DRAIN_TIMEOUT, StderrCapture, format_unexpected_exit, spawn_error,
+    self, STDERR_DRAIN_TIMEOUT, StderrCapture, format_unexpected_exit, spawn_error,
 };
 
 /// Longest wait for the probe's answer (the daemon allows 30 s per call).
@@ -124,7 +124,7 @@ fn classify_wait_error(err: WaitError, child: &mut Child, stderr_capture: Stderr
             )
         }
         WaitError::Closed => {
-            let status = reap_child(child);
+            let status = stderr_capture::reap_child(child, REAP_GRACE, REAP_POLL);
             let stderr = stderr_capture.finish(STDERR_DRAIN_TIMEOUT);
             if status.is_some_and(|s| s.success()) {
                 too_old()
@@ -137,7 +137,7 @@ fn classify_wait_error(err: WaitError, child: &mut Child, stderr_capture: Stderr
             }
         }
         WaitError::Write(io_err) => {
-            let status = reap_child(child);
+            let status = stderr_capture::reap_child(child, REAP_GRACE, REAP_POLL);
             let stderr = stderr_capture.finish(STDERR_DRAIN_TIMEOUT);
             if status.is_some_and(|s| !s.success()) {
                 format_unexpected_exit(
@@ -148,23 +148,6 @@ fn classify_wait_error(err: WaitError, child: &mut Child, stderr_capture: Stderr
             } else {
                 format!("could not talk to Claude Code: {io_err}")
             }
-        }
-    }
-}
-
-fn reap_child(child: &mut Child) -> Option<ExitStatus> {
-    let give_up = Instant::now() + REAP_GRACE;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) => {
-                if Instant::now() >= give_up {
-                    let _ = child.kill();
-                    return child.wait().ok();
-                }
-                std::thread::sleep(REAP_POLL);
-            }
-            Err(_) => return None,
         }
     }
 }

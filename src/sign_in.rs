@@ -26,9 +26,9 @@ use crate::stderr_capture::{
 };
 
 /// Claude Code opens the sign-in page with the program this names.
-pub(crate) const BROWSER_ENV: &str = "BROWSER";
+const BROWSER_ENV: &str = "BROWSER";
 /// Where the driver, started as that program, leaves the page's address.
-pub(crate) const LINK_ENV: &str = "RUVI_SIGN_IN_LINK";
+const LINK_ENV: &str = "RUVI_SIGN_IN_LINK";
 /// How often the driver looks for the address and for the end of the login.
 pub(crate) const POLL: Duration = Duration::from_millis(50);
 /// Longest address the driver passes on.
@@ -156,30 +156,68 @@ fn output(options: &Options, args: &[&str]) -> Result<CommandOutput, String> {
     })
 }
 
+/// Stdio and stderr forwarding settings for [`run_sign_in_process`].
+pub(crate) struct SignInProcess {
+    pub(crate) stdin: Stdio,
+    pub(crate) stdout: Stdio,
+    pub(crate) quiet_stderr: bool,
+}
+
 /// Runs Claude Code's own sign-in, and reports its page as soon as it wants
 /// to open it. Claude Code gets the answer from the browser by itself.
 fn start(options: &Options, out: &mut impl Write) -> Result<(), String> {
+    let io = SignInProcess {
+        stdin: Stdio::null(),
+        // It repeats the address there, with a code to paste by hand.
+        stdout: Stdio::null(),
+        quiet_stderr: false,
+    };
+    run_sign_in_process(
+        options,
+        io,
+        |child, link| (follow(child, link, options.sign_in_timeout, out), ()),
+        |stderr, ()| stderr,
+    )
+}
+
+/// Spawns `claude auth login --claudeai` in a temporary private link directory,
+/// drives it with `follow`, and cleans up the directory and child on exit.
+pub(crate) fn run_sign_in_process<S>(
+    options: &Options,
+    io: SignInProcess,
+    follow: impl FnOnce(&mut Child, &Path) -> (Result<ExitStatus, String>, S),
+    redact_stderr: impl FnOnce(String, S) -> String,
+) -> Result<(), String> {
     let dir = create_link_dir().map_err(|err| err.to_string())?;
-    let result = start_in_dir(options, &dir, out);
+    let result = run_sign_in_process_in_dir(options, &dir, io, follow, redact_stderr);
     let _ = fs::remove_dir_all(&dir);
     result
 }
 
-fn start_in_dir(options: &Options, dir: &Path, out: &mut impl Write) -> Result<(), String> {
+fn run_sign_in_process_in_dir<S>(
+    options: &Options,
+    dir: &Path,
+    io: SignInProcess,
+    follow: impl FnOnce(&mut Child, &Path) -> (Result<ExitStatus, String>, S),
+    redact_stderr: impl FnOnce(String, S) -> String,
+) -> Result<(), String> {
     let this = env::current_exe().map_err(|err| err.to_string())?;
     let link = dir.join("link");
     let mut child = Command::new(&options.claude)
         .args(["auth", "login", "--claudeai"])
         .env(BROWSER_ENV, this)
         .env(LINK_ENV, &link)
-        .stdin(Stdio::null())
-        // It repeats the address there, with a code to paste by hand.
-        .stdout(Stdio::null())
+        .stdin(io.stdin)
+        .stdout(io.stdout)
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| spawn_error(&options.claude, &err))?;
-    let stderr = child.stderr.take().map(StderrCapture::spawn);
-    let ended = follow(&mut child, &link, options.sign_in_timeout, out);
+    let stderr = child.stderr.take().map(if io.quiet_stderr {
+        StderrCapture::spawn_quiet
+    } else {
+        StderrCapture::spawn
+    });
+    let (ended, state) = follow(&mut child, &link);
     if ended.is_err() {
         let _ = child.kill();
         let _ = child.wait();
@@ -188,12 +226,13 @@ fn start_in_dir(options: &Options, dir: &Path, out: &mut impl Write) -> Result<(
         return Ok(());
     }
     let stderr = stderr.map_or_else(String::new, |s| s.finish(STDERR_DRAIN_TIMEOUT));
+    let stderr = redact_stderr(stderr, state);
     let status = ended.map_err(|err| format_unexpected_exit(&err, None, &stderr))?;
     let what = "Claude Code could not sign in";
     Err(format_unexpected_exit(what, Some(status), &stderr))
 }
 
-pub(crate) fn create_link_dir() -> io::Result<PathBuf> {
+fn create_link_dir() -> io::Result<PathBuf> {
     create_link_dir_in(&env::temp_dir())
 }
 
@@ -243,21 +282,32 @@ fn follow(
         if let Some(status) = ended {
             return Ok(status);
         }
-        let waited = started.elapsed();
-        if !told && waited >= url_timeout {
-            return Err(format!(
-                "Claude Code did not provide a sign-in URL within {}s",
-                url_timeout.as_secs()
-            ));
-        }
-        if waited >= timeout {
-            return Err(format!(
-                "Claude Code sign-in timed out after {}s",
-                timeout.as_secs()
-            ));
-        }
+        check_sign_in_timeout(started, told, url_timeout, timeout)?;
         thread::sleep(POLL);
     }
+}
+
+/// Checks whether a running sign-in exceeded its URL or overall timeout.
+pub(crate) fn check_sign_in_timeout(
+    started: Instant,
+    told: bool,
+    url_timeout: Duration,
+    timeout: Duration,
+) -> Result<(), String> {
+    let waited = started.elapsed();
+    if !told && waited >= url_timeout {
+        return Err(format!(
+            "Claude Code did not provide a sign-in URL within {}s",
+            url_timeout.as_secs()
+        ));
+    }
+    if waited >= timeout {
+        return Err(format!(
+            "Claude Code sign-in timed out after {}s",
+            timeout.as_secs()
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_link_url(url: &str) -> io::Result<()> {
@@ -389,5 +439,23 @@ mod tests {
         assert_eq!(file_mode, 0o600, "file mode was {file_mode:o}");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_sign_in_timeout_reports_url_and_total_timeouts() {
+        let now = Instant::now();
+        let url_timeout = Duration::from_secs(1);
+        let timeout = Duration::from_secs(2);
+
+        assert!(check_sign_in_timeout(now, false, url_timeout, timeout).is_ok());
+
+        let past_url = now.checked_sub(Duration::from_secs(1)).unwrap();
+        let err = check_sign_in_timeout(past_url, false, url_timeout, timeout).unwrap_err();
+        assert_eq!(err, "Claude Code did not provide a sign-in URL within 1s");
+        assert!(check_sign_in_timeout(past_url, true, url_timeout, timeout).is_ok());
+
+        let past_total = now.checked_sub(Duration::from_secs(2)).unwrap();
+        let err = check_sign_in_timeout(past_total, true, url_timeout, timeout).unwrap_err();
+        assert_eq!(err, "Claude Code sign-in timed out after 2s");
     }
 }

@@ -3,17 +3,13 @@
 //! and the driver hands to Claude Code. The code is never printed.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::Path;
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::thread;
 use std::time::Instant;
-use std::{env, thread};
 
 use crate::options::Options;
-use crate::sign_in::{self, BROWSER_ENV, LINK_ENV, MAX_LINK_BYTES, POLL, URL_TIMEOUT};
-use crate::stderr_capture::{
-    STDERR_DRAIN_TIMEOUT, StderrCapture, format_unexpected_exit, spawn_error,
-};
+use crate::sign_in::{self, MAX_LINK_BYTES, POLL, SignInProcess, URL_TIMEOUT};
 
 /// Longest code the driver takes.
 const MAX_CODE_BYTES: u64 = 4096;
@@ -44,49 +40,22 @@ pub fn start(
     out: &mut impl Write,
 ) -> Result<(), String> {
     // Claude Code opens its own page too; the address is left here, unused.
-    let dir = sign_in::create_link_dir().map_err(|err| err.to_string())?;
-    let result = start_in_dir(options, &dir, typed, out);
-    let _ = std::fs::remove_dir_all(&dir);
-    result
-}
-
-fn start_in_dir(
-    options: &Options,
-    dir: &Path,
-    typed: impl BufRead + Send + 'static,
-    out: &mut impl Write,
-) -> Result<(), String> {
-    let this = env::current_exe().map_err(|err| err.to_string())?;
-    let mut child = Command::new(&options.claude)
-        .args(["auth", "login", "--claudeai"])
-        .env(BROWSER_ENV, this)
-        .env(LINK_ENV, dir.join("link"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| spawn_error(&options.claude, &err))?;
-    // Not forwarded: it goes to the log, and it may repeat the code.
-    let stderr = child.stderr.take().map(StderrCapture::spawn_quiet);
-    let mut code = None;
-    let ended = follow(&mut child, options, typed, &mut code, out);
-    if ended.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    if ended.as_ref().is_ok_and(ExitStatus::success) {
-        return Ok(());
-    }
-    let stderr = stderr.map_or_else(String::new, |s| s.finish(STDERR_DRAIN_TIMEOUT));
-    let stderr = hide(&stderr, code.as_deref());
-    match ended {
-        Ok(status) => Err(format_unexpected_exit(
-            "Claude Code could not sign in",
-            Some(status),
-            &stderr,
-        )),
-        Err(err) => Err(format_unexpected_exit(&err, None, &stderr)),
-    }
+    let io = SignInProcess {
+        stdin: Stdio::piped(),
+        stdout: Stdio::piped(),
+        // Not forwarded: it goes to the log, and it may repeat the code.
+        quiet_stderr: true,
+    };
+    sign_in::run_sign_in_process(
+        options,
+        io,
+        |child, _link| {
+            let mut code = None;
+            let ended = follow(child, options, typed, &mut code, out);
+            (ended, code)
+        },
+        |stderr, code| hide(&stderr, code.as_deref()),
+    )
 }
 
 /// `text` without the code or either of its parts, should Claude Code repeat
@@ -147,19 +116,7 @@ fn follow(
         if let Some(status) = child.try_wait().map_err(|err| err.to_string())? {
             return Ok(status);
         }
-        let waited = started.elapsed();
-        if !told && waited >= url_timeout {
-            return Err(format!(
-                "Claude Code did not provide a sign-in URL within {}s",
-                url_timeout.as_secs()
-            ));
-        }
-        if waited >= timeout {
-            return Err(format!(
-                "Claude Code sign-in timed out after {}s",
-                timeout.as_secs()
-            ));
-        }
+        sign_in::check_sign_in_timeout(started, told, url_timeout, timeout)?;
     }
 }
 
