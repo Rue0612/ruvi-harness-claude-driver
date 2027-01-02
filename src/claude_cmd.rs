@@ -31,7 +31,11 @@ const BASE_ARGS: &[&str] = &[
 /// The login is for Claude Code itself. Its file tools, and files named with
 /// `@` in a prompt, never open it, not even if the user says yes. The rule
 /// also covers links to the file and what they lead to.
-const NEVER_THE_LOGIN: &str = "Read(~/.claude/.credentials.json)";
+const NEVER_THE_LOGIN: &[&str] = &[
+    "Read(~/.claude/.credentials.json)",
+    "Grep(~/.claude/.credentials.json)",
+    "Glob(~/.claude/.credentials.json)",
+];
 
 /// Routes every permission prompt to the driver as a `can_use_tool` control
 /// request on stdout.
@@ -118,7 +122,10 @@ pub fn valid_model_name(model: &str) -> bool {
 
 /// [`BASE_ARGS`], and what Claude Code may never use, all in one flag.
 fn base_args(servers: &[McpServer], mode: Mode) -> Vec<OsString> {
-    let mut never = vec![NEVER_THE_LOGIN.to_owned()];
+    let mut never: Vec<String> = NEVER_THE_LOGIN
+        .iter()
+        .map(|rule| (*rule).to_owned())
+        .collect();
     never.extend(tools::twins(servers));
     if mode == Mode::Plan {
         never.push(tools::NO_EDITS.to_owned());
@@ -245,7 +252,7 @@ mod tests {
             &args,
             ["--tools", "Read,Grep,Glob,Edit,Write,NotebookEdit"]
         ));
-        let never = "Read(~/.claude/.credentials.json),Edit(//**)";
+        let never = "Read(~/.claude/.credentials.json),Grep(~/.claude/.credentials.json),Glob(~/.claude/.credentials.json),Edit(//**)";
         assert!(window(&args, ["--disallowedTools", never]));
         assert!(window(&args, ["--permission-mode", "default"]));
     }
@@ -254,7 +261,6 @@ mod tests {
     /// file is the one the sidecar names as the agent's login.
     #[test]
     fn no_run_opens_the_login() {
-        let rule = "Read(~/.claude/.credentials.json)";
         let sidecar = include_str!("../ruvi-sidecar.toml");
         assert!(sidecar.contains("target = \".claude/.credentials.json\""));
         let mut runs = vec![strings(&probe_args())];
@@ -270,7 +276,9 @@ mod tests {
         for args in runs {
             let flag = args.iter().position(|arg| arg == "--disallowedTools");
             let never = &args[flag.unwrap() + 1];
-            assert!(never.split(',').any(|named| named == rule), "{args:?}");
+            for rule in NEVER_THE_LOGIN {
+                assert!(never.split(',').any(|named| named == *rule), "{args:?}");
+            }
         }
     }
 
@@ -291,7 +299,8 @@ mod tests {
                 servers: std::slice::from_ref(&server),
             };
             let args = strings(&turn_args(&Options::default(), &spec));
-            let mut never = "Read(~/.claude/.credentials.json),mcp__ruvi-harness__list_files,\
+            let mut never = "Read(~/.claude/.credentials.json),Grep(~/.claude/.credentials.json),\
+                             Glob(~/.claude/.credentials.json),mcp__ruvi-harness__list_files,\
                              mcp__ruvi-harness__search_text,mcp__ruvi-harness__create_file"
                 .to_owned();
             if mode == Mode::Plan {
